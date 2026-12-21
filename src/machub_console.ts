@@ -61,7 +61,7 @@ export function renderMacHubConsolePage(): string {
     .banner-ok { border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.09); }
     .banner-err { border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.1); }
     pre { margin: 8px 0 0; background: #060a14; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; word-break: break-all; }
-    .toast { position: fixed; bottom: 20px; right: 20px; z-index: 40; padding: 10px 16px; border-radius: 10px; background: #0f172a; border: 1px solid rgba(59,130,246,0.5); color: #f8fafc; font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,0.45); display: none; }
+    .toast { position: fixed; bottom: 76px; right: 20px; z-index: 40; padding: 10px 16px; border-radius: 10px; background: #0f172a; border: 1px solid rgba(59,130,246,0.5); color: #f8fafc; font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,0.45); display: none; }
     .hidden { display: none !important; }
     @media (max-width: 920px) { .kpi-grid { grid-template-columns: repeat(2,1fr); } .layout { grid-template-columns: 1fr; } }
   </style>

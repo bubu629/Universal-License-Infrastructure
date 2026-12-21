@@ -402,6 +402,19 @@ const DICT: Record<string, string> = {
   "Paid (Pro / Ent)": "付费客户（Pro / Ent）",
   "Save Plan": "保存等级",
   "One-Click Provision Customer (All 3 Services + Welcome Email)": "一键开通客户（三端通开 + 自动发欢迎邮件）",
+
+  // MacHub Phase 1 & 2 1-Click Installer & Customer Portal
+  '⚡ 1-Click Mac mini Installer (Zero-Config Mode)': '⚡ Mac mini 一键傻瓜装机（零配置模式）',
+  'Auto-detects Apple chip/RAM/disk/IP, disables sleep, installs launchd daemon & connects automatically.': '自动识别芯片/内存/硬盘/IP、关闭休眠、安装开机自启守护进程并自动上线。',
+  'Optional label (e.g. mac-m4-01)': '可选备注名（如 mac-m4-01）',
+  '⚡ Install Control Host': '⚡ 安装控制主机',
+  '⚡ Install Worker Mac': '⚡ 安装工作机',
+  'Copy Uninstall': '复制卸载命令',
+  'Hide': '收起',
+  'Waiting for Mac mini to come online...': '等待 Mac mini 执行命令并上线...',
+  'Open Customer Portal': '打开客户交付页',
+  'Copy Portal Link': '复制交付链接',
+  'Credentials Ready': '凭证已就绪',
 };
 
 const REGEX_RULES: Array<[string, string]> = [
