@@ -457,7 +457,7 @@ const RUNTIME_SCRIPT = `
     try {
       var host = location.hostname || "";
       var dom = host.endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
-      document.cookie = "aiptv_lang=" + lang + "; path=/" + dom + "; max-age=31536000; SameSite=Lax";
+      document.cookie = "aiptv_lang=" + lang + "; path=/" + dom + "; max-age=31536000; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
     } catch (e) {}
   }
 

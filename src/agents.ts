@@ -216,21 +216,34 @@ agentRoutes.post("/credentials/:id/topup", requireTenantAuth, async (c) => {
   const agentId = c.req.param("id");
   const body = await c.req.json<{ add_cents?: number; add_calls?: number; status?: string }>();
 
+  const rawAddCents = Number(body.add_cents ?? 0);
+  const addCents = Number.isFinite(rawAddCents) ? Math.max(0, Math.floor(rawAddCents)) : 0;
+  const rawAddCalls = Number(body.add_calls ?? 0);
+  const addCalls = Number.isFinite(rawAddCalls) ? Math.max(0, Math.floor(rawAddCalls)) : 0;
+  const nextStatus = body.status && ["active", "suspended", "revoked"].includes(body.status) ? body.status : null;
+  const nowTs = Math.floor(Date.now() / 1000);
+
+  const upd = await c.env.DB.prepare(
+    `UPDATE agent_credentials
+     SET spending_limit_cents = spending_limit_cents + ?,
+         call_limit = CASE
+           WHEN ? > 0 AND call_limit IS NULL THEN ?
+           WHEN ? > 0 THEN call_limit + ?
+           ELSE call_limit
+         END,
+         status = COALESCE(?, status),
+         updated_at = ?
+     WHERE id = ? AND tenant_id = ?`
+  ).bind(addCents, addCalls, addCalls, addCalls, addCalls, nextStatus, nowTs, agentId, tenant.id).run();
+
+  if (!upd.meta.changes) return c.json({ ok: false, error: "AGENT_NOT_FOUND" }, 404);
+
   const existing = await c.env.DB.prepare(
     `SELECT * FROM agent_credentials WHERE id = ? AND tenant_id = ?`
   ).bind(agentId, tenant.id).first<any>();
-
-  if (!existing) return c.json({ ok: false, error: "AGENT_NOT_FOUND" }, 404);
-
-  const newSpendingLimit = existing.spending_limit_cents + Math.max(0, Math.floor(Number(body.add_cents || 0)));
-  const newCallLimit = existing.call_limit === null
-    ? (body.add_calls ? Math.max(1, Math.floor(Number(body.add_calls))) : null)
-    : existing.call_limit + Math.max(0, Math.floor(Number(body.add_calls || 0)));
-  const newStatus = body.status && ["active", "suspended", "revoked"].includes(body.status) ? body.status : existing.status;
-
-  await c.env.DB.prepare(
-    `UPDATE agent_credentials SET spending_limit_cents = ?, call_limit = ?, status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`
-  ).bind(newSpendingLimit, newCallLimit, newStatus, Math.floor(Date.now() / 1000), agentId, tenant.id).run();
+  const newSpendingLimit = existing.spending_limit_cents;
+  const newCallLimit = existing.call_limit;
+  const newStatus = existing.status;
 
   return c.json({
     ok: true,
@@ -301,15 +314,46 @@ agentRoutes.post("/authorize", async (c) => {
       `SELECT id, decision, cost_cents, units FROM agent_usage_logs WHERE agent_id = ? AND request_id = ?`
     ).bind(agent.id, requestId).first<any>();
     if (dup) {
+      const remCents = Math.max(0, agent.spending_limit_cents - agent.spending_used_cents);
+      const remCalls = agent.call_limit === null ? null : Math.max(0, agent.call_limit - agent.calls_used);
+      if (dup.decision === "allowed") {
+        return c.json({
+          allowed: true,
+          idempotent_replay: true,
+          agent_id: agent.id,
+          scope,
+          charged_cents: dup.cost_cents,
+          remaining_cents: remCents,
+          remaining_calls: remCalls,
+        }, 200);
+      }
+      if (dup.decision === "denied_scope") {
+        return c.json({
+          allowed: false,
+          idempotent_replay: true,
+          error: "SCOPE_FORBIDDEN",
+          agent_id: agent.id,
+          scope,
+          charged_cents: 0,
+          remaining_cents: remCents,
+          remaining_calls: remCalls,
+        }, 403);
+      }
+      c.header("X-Payment-Required", "true");
+      c.header("X-Payment-Protocol", String(agent.payment_protocol));
+      c.header("X-Remaining-Cents", String(remCents));
       return c.json({
-        allowed: dup.decision === "allowed",
+        allowed: false,
         idempotent_replay: true,
+        error: "GUARDRAIL_LIMIT_EXCEEDED",
+        payment_required: true,
+        payment_protocol: agent.payment_protocol,
         agent_id: agent.id,
         scope,
-        charged_cents: dup.decision === "allowed" ? dup.cost_cents : 0,
-        remaining_cents: Math.max(0, agent.spending_limit_cents - agent.spending_used_cents),
-        remaining_calls: agent.call_limit === null ? null : Math.max(0, agent.call_limit - agent.calls_used),
-      }, dup.decision === "allowed" ? 200 : 402);
+        charged_cents: 0,
+        remaining_cents: remCents,
+        remaining_calls: remCalls,
+      }, 402);
     }
   }
 
@@ -983,6 +1027,15 @@ export function renderAgentLandingPage(): string {
       logs: []
     };
 
+    function escHtml(v) {
+      return String(v == null ? "" : v)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
     function pushAudit(action, httpCode, ms, detail) {
       var ts = new Date().toLocaleTimeString();
       pgState.logs.unshift({ ts: ts, action: action, code: httpCode, ms: ms, detail: detail });
@@ -991,8 +1044,8 @@ export function renderAgentLandingPage(): string {
       el.innerHTML = pgState.logs.map(function (item) {
         var color = item.code === 200 ? "#34d399" : (item.code === 402 ? "#fca5a5" : "#fcd34d");
         return '<div class="audit-item">'
-          + '<span>[' + item.ts + '] <strong style="color:' + color + '">HTTP ' + item.code + '</strong> ' + item.action + '</span>'
-          + '<span>' + item.detail + ' &middot; ' + item.ms + ' ms</span>'
+          + '<span>[' + escHtml(item.ts) + '] <strong style="color:' + color + '">HTTP ' + escHtml(item.code) + '</strong> ' + escHtml(item.action) + '</span>'
+          + '<span>' + escHtml(item.detail) + ' &middot; ' + escHtml(item.ms) + ' ms</span>'
           + '</div>';
       }).join("");
     }

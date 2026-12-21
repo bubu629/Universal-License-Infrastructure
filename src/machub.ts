@@ -379,6 +379,13 @@ machubRoutes.post("/nodes/heartbeat", async (c) => {
        WHERE c.control_node_id = ? AND c.status = 'queued' ORDER BY c.created_at ASC LIMIT 20`
     ).bind(node.id).all();
     queuedCommands = cmds.results || [];
+    if (queuedCommands.length > 0) {
+      const ids = queuedCommands.map((cmd: any) => cmd.id);
+      const placeholders = ids.map(() => "?").join(",");
+      await c.env.DB.prepare(
+        `UPDATE machub_commands SET status = 'dispatched' WHERE control_node_id = ? AND status = 'queued' AND id IN (${placeholders})`
+      ).bind(node.id, ...ids).run();
+    }
   }
 
   return c.json({

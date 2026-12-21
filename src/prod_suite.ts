@@ -622,6 +622,8 @@ export async function handlePlatformStripeWebhook(c: any) {
     assignedPlan = "enterprise";
   } else if (Number(session.amount_total || 0) >= 19900) {
     assignedPlan = "enterprise";
+  } else if (Number(session.amount_total || 0) === 9900 && session.mode === "payment") {
+    assignedPlan = "founding";
   } else {
     assignedPlan = "pro";
   }

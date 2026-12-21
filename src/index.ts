@@ -312,13 +312,23 @@ app.post("/v1/licenses/activate", async (c) => {
       .bind(now, body.app_version || existing.app_version, existing.id).run();
   } else {
     const inc = await c.env.DB.prepare(
-      `UPDATE entitlements SET active_activations_count = active_activations_count + 1, updated_at = ? WHERE id = ? AND active_activations_count < max_activations`
-    ).bind(now, ent.id).run();
+      `UPDATE entitlements
+       SET active_activations_count = active_activations_count + 1, updated_at = ?
+       WHERE id = ?
+         AND active_activations_count < max_activations
+         AND NOT EXISTS (SELECT 1 FROM activations WHERE entitlement_id = ? AND device_uuid = ? AND status = 'active')`
+    ).bind(now, ent.id, ent.id, body.device_uuid).run();
 
     if (!inc.meta.changes) {
-      return c.json({ valid: false, error: "SEAT_LIMIT_REACHED", seats: { used: ent.active_activations_count, max: ent.max_activations } }, 403);
+      const raced = await c.env.DB.prepare(
+        `SELECT id FROM activations WHERE entitlement_id = ? AND device_uuid = ? AND status = 'active'`
+      ).bind(ent.id, body.device_uuid).first<any>();
+      if (!raced) {
+        return c.json({ valid: false, error: "SEAT_LIMIT_REACHED", seats: { used: ent.active_activations_count, max: ent.max_activations } }, 403);
+      }
+    } else {
+      usedCount += 1;
     }
-    usedCount += 1;
 
     await c.env.DB.prepare(
       `INSERT INTO activations (id, entitlement_id, tenant_id, device_uuid, device_name, ip_address, app_version, status, activated_at, last_seen_at)
