@@ -4,6 +4,7 @@ import { handleStripeWebhook } from "./webhooks";
 import { renderLandingPage } from "./landing";
 import { renderHubPage } from "./hub";
 import { agentRoutes, renderAgentLandingPage } from "./agents";
+import { machubRoutes, renderMacHubPage } from "./machub";
 
 type Bindings = {
   DB: D1Database;
@@ -67,10 +68,12 @@ app.get("/", (c) => {
   const host = (c.req.header("host") || "").toLowerCase();
   if (host.startsWith("keys.")) return c.html(renderLandingPage());
   if (host.startsWith("agents.")) return c.html(renderAgentLandingPage());
+  if (host.startsWith("machub.")) return c.html(renderMacHubPage());
   return c.html(renderHubPage());
 });
 
 app.route("/v1/agents", agentRoutes);
+app.route("/v1/machub", machubRoutes);
 
 app.post("/v1/waitlist", async (c) => {
   const { email, current_provider } = await c.req.json<{ email?: string; current_provider?: string }>();

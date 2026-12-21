@@ -6,7 +6,8 @@ routes = [
   { pattern = "aiptv.io", custom_domain = true },
   { pattern = "www.aiptv.io", custom_domain = true },
   { pattern = "keys.aiptv.io", custom_domain = true },
-  { pattern = "agents.aiptv.io", custom_domain = true }
+  { pattern = "agents.aiptv.io", custom_domain = true },
+  { pattern = "machub.aiptv.io", custom_domain = true }
 ]
 
 [[d1_databases]]
