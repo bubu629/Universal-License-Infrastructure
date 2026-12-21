@@ -212,6 +212,45 @@ app.post("/v1/webhooks/stripe/:tenant_id", async (c) => {
   return c.json(result.body, result.status as any);
 });
 
+app.post("/v1/licenses/playground/init", async (c) => {
+  let pgTenant = await c.env.DB.prepare(
+    `SELECT id, signing_public_key FROM tenants WHERE id = ?`
+  ).bind("ten_lic_playground").first<{ id: string; signing_public_key: string }>();
+
+  if (!pgTenant) {
+    const { publicKey, privateKey } = await generateEd25519KeyPair();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO tenants (id, name, email, api_key_hash, signing_public_key, signing_private_key)
+         VALUES ('ten_lic_playground', 'License Playground', 'playground@aiptv.io', 'disabled_lic_playground_hash', ?, ?)`
+      ).bind(publicKey, privateKey),
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO products (id, tenant_id, name, max_activations)
+         VALUES ('prod_lic_playground', 'ten_lic_playground', 'Sandbox Desktop App', 2)`
+      ),
+    ]);
+    pgTenant = await c.env.DB.prepare(
+      `SELECT id, signing_public_key FROM tenants WHERE id = ?`
+    ).bind("ten_lic_playground").first<{ id: string; signing_public_key: string }>();
+  }
+
+  const licenseKey = `ULI-DEMO-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const entId = `ent_pg_${crypto.randomUUID().slice(0, 8)}`;
+  await c.env.DB.prepare(
+    `INSERT INTO entitlements (id, tenant_id, product_id, license_key, key_hash, customer_email, source_provider, max_activations)
+     VALUES (?, 'ten_lic_playground', 'prod_lic_playground', ?, ?, 'sandbox@aiptv.io', 'playground', 2)`
+  ).bind(entId, licenseKey, await sha256Hex(licenseKey)).run();
+
+  return c.json({
+    ok: true,
+    sandbox: true,
+    tenant_id: "ten_lic_playground",
+    license_key: licenseKey,
+    max_activations: 2,
+    signing_public_key: pgTenant!.signing_public_key,
+  });
+});
+
 app.post("/v1/licenses/activate", async (c) => {
   const body = await c.req.json<{ tenant_id?: string; license_key?: string; device_uuid?: string; device_name?: string; app_version?: string }>();
   if (!body.tenant_id || !body.license_key || !body.device_uuid) {
