@@ -887,6 +887,7 @@ export function renderLandingPage(): string {
           setLicUi("HTTP " + res.status, "status-err", ms + " ms", data, "HTTP " + res.status);
         }
       } catch (e) {
+        setLicButtons(true);
         setLicUi("Network Error", "status-err", "-- ms", { error: String(e) }, "Error");
       } finally {
         btn.disabled = false;
@@ -975,6 +976,7 @@ export function renderLandingPage(): string {
 
     async function licDeactivate(deviceUuid) {
       if (!licState.licenseKey) return;
+      setLicButtons(false);
       var t0 = performance.now();
       try {
         var res = await fetch("/v1/licenses/deactivate", {
@@ -997,7 +999,7 @@ export function renderLandingPage(): string {
           data.deactivated ? "status-ok" : "status-warn",
           ms + " ms (Edge)",
           data,
-          "HTTP " + res.status + " - KV Validation Cache Purged"
+          "HTTP " + res.status + (data.deactivated ? " - KV Validation Cache Purged" : " - Seat Already Free")
         );
       } catch (e) {
         setLicUi("Network Error", "status-err", "-- ms", { error: String(e) }, "Error");
