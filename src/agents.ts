@@ -988,7 +988,7 @@ export function renderAgentLandingPage(): string {
         "curl -X POST ${API_BASE}/v1/agents/credentials/agt_6451796b/topup \\\\",
         "  -H 'Authorization: Bearer YOUR_TENANT_API_KEY' \\\\",
         "  -H 'Content-Type: application/json' \\\\",
-        "  -d '{\"add_cents\": 5000, \"add_calls\": 1000}'",
+        "  -d '{\\\"add_cents\\\": 5000, \\\"add_calls\\\": 1000}'",
         "",
         "# Emergency Kill Switch: revoke a runaway agent instantly",
         "curl -X POST ${API_BASE}/v1/agents/credentials/agt_6451796b/revoke \\\\",

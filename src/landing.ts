@@ -651,9 +651,9 @@ export function renderLandingPage(): string {
         + "node tools/verify-offline.mjs '<YOUR_SIGNING_PUBLIC_KEY>' '<OFFLINE_TOKEN>'\\n\\n"
         + "// Output:\\n"
         + "{\\n"
-        + "  \"verified\": true,\\n"
-        + "  \"expired\": false,\\n"
-        + "  \"payload\": { \"sub\": \"ent_9f8a\", \"dev\": \"mac-m4-01\", \"st\": \"active\" }\\n"
+        + "  \\\"verified\\\": true,\\n"
+        + "  \\\"expired\\\": false,\\n"
+        + "  \\\"payload\\\": { \\\"sub\\\": \\\"ent_9f8a\\\", \\\"dev\\\": \\\"mac-m4-01\\\", \\\"st\\\": \\\"active\\\" }\\n"
         + "}"
     };
 
