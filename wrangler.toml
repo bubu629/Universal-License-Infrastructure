@@ -3,9 +3,10 @@ main = "src/index.ts"
 compatibility_date = "2026-12-01"
 
 routes = [
-  { pattern = "keys.aiptv.io", custom_domain = true },
   { pattern = "aiptv.io", custom_domain = true },
-  { pattern = "www.aiptv.io", custom_domain = true }
+  { pattern = "www.aiptv.io", custom_domain = true },
+  { pattern = "keys.aiptv.io", custom_domain = true },
+  { pattern = "agents.aiptv.io", custom_domain = true }
 ]
 
 [[d1_databases]]

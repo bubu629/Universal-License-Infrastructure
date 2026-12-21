@@ -8,8 +8,8 @@ export function renderHubPage(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>AIPTV Labs — Edge Infrastructure &amp; Developer Micro-SaaS</title>
-  <meta name="description" content="Independent cloud studio building edge-native licensing infrastructure, AI search visibility tools, and structured data APIs on Cloudflare." />
+  <title>AIPTV.io — Edge Infrastructure, Licensing &amp; Agent Commerce</title>
+  <meta name="description" content="Independent cloud studio building edge-native licensing infrastructure, AI Agent commerce guardrails, AI search visibility tools, and structured data APIs on Cloudflare." />
   <style>
     :root {
       --bg: #060911;
@@ -22,7 +22,6 @@ export function renderHubPage(): string {
       --accent: #3b82f6;
       --accent-hover: #2563eb;
       --green: #10b981;
-      --cyan: #06b6d4;
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
@@ -149,7 +148,7 @@ export function renderHubPage(): string {
     .hero-sub {
       font-size: clamp(16px, 2vw, 19px);
       color: var(--muted);
-      max-width: 660px;
+      max-width: 680px;
       margin: 0 auto 34px;
     }
     .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
@@ -199,6 +198,7 @@ export function renderHubPage(): string {
       margin-bottom: 14px;
     }
     .tag-live { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .tag-preview { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.38); }
     .tag-beta { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.3); }
     .tag-soon { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.28); }
 
@@ -222,23 +222,40 @@ export function renderHubPage(): string {
     .meta-k { color: var(--muted); }
     .meta-v { color: var(--text); font-weight: 600; text-align: right; }
 
-    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
     .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 28px;
+      padding: 26px;
       display: flex;
       flex-direction: column;
     }
-    .card h3 { margin: 0 0 10px; font-size: 20px; letter-spacing: -0.015em; }
-    .card p { margin: 0 0 22px; color: var(--muted); font-size: 14.5px; flex: 1; }
+    .card.highlight-agent {
+      background: linear-gradient(180deg, rgba(168, 85, 247, 0.1), rgba(14, 20, 34, 0.98) 55%);
+      border-color: rgba(168, 85, 247, 0.38);
+    }
+    .card h3 { margin: 0 0 10px; font-size: 19px; letter-spacing: -0.015em; }
+    .card p { margin: 0 0 18px; color: var(--muted); font-size: 14px; flex: 1; }
     .card-domain {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12.5px;
+      font-size: 12px;
       color: #60a5fa;
       margin-bottom: 12px;
+    }
+    .mini-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 20px;
+    }
+    .mini-tag {
+      font-size: 11.5px;
+      color: #cbd5e1;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      padding: 3px 8px;
+      border-radius: 6px;
     }
 
     /* Principles */
@@ -278,9 +295,9 @@ export function renderHubPage(): string {
     .foot-links { display: flex; gap: 20px; flex-wrap: wrap; }
     .foot-links a:hover { color: var(--text); }
 
-    @media (max-width: 820px) {
+    @media (max-width: 880px) {
       .nav-links { display: none; }
-      .flagship, .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .flagship, .grid-3 { grid-template-columns: 1fr; }
       .hero { padding: 56px 0 44px; }
     }
   </style>
@@ -311,9 +328,9 @@ export function renderHubPage(): string {
         <span class="dot-live"></span>
         <span>Flagship Release: Universal License Infrastructure is now live on keys.aiptv.io</span>
       </div>
-      <h1>Edge-Native Tools &amp; Infrastructure for Modern Builders.</h1>
+      <h1>Edge-Native Infrastructure for Software &amp; Autonomous Agents.</h1>
       <p class="hero-sub">
-        We build focused, low-latency cloud utilities on Cloudflare Edge — starting with payment-agnostic software licensing, automated digital delivery, and AI-era data pipelines.
+        We build focused, low-latency cloud utilities on Cloudflare Edge — spanning payment-agnostic software licensing, AI Agent commerce guardrails, AI search visibility, and structured data APIs.
       </p>
       <div class="hero-cta">
         <a href="#products" class="btn btn-primary btn-lg">Explore Products &darr;</a>
@@ -362,14 +379,37 @@ export function renderHubPage(): string {
           </div>
         </div>
 
-        <div class="grid-2">
+        <div class="grid-3">
+          <div class="card highlight-agent">
+            <div><span class="status-tag tag-preview">Next Release</span></div>
+            <h3>Agent Commerce Infrastructure</h3>
+            <div class="card-domain">agents.aiptv.io &middot; Live Preview</div>
+            <p>
+              Identity, authorization, spending limits, and real-time usage metering for autonomous AI Agents calling paid APIs — built to bridge Stripe, Coinbase, and x402 payment protocols without vendor lock-in.
+            </p>
+            <div class="mini-tags">
+              <span class="mini-tag">Agent Identity</span>
+              <span class="mini-tag">Spending Guardrails</span>
+              <span class="mini-tag">Usage Metering</span>
+              <span class="mini-tag">x402 / Stripe</span>
+            </div>
+            <div>
+              <a href="https://agents.aiptv.io" class="btn btn-primary btn-sm">Open agents.aiptv.io &rarr;</a>
+            </div>
+          </div>
+
           <div class="card">
             <div><span class="status-tag tag-beta">Private Beta</span></div>
-            <h3>AI Search Visibility (GEO Intelligence)</h3>
-            <div class="card-domain">geo.aiptv.io &middot; Coming Soon</div>
+            <h3>AI Search Visibility (GEO)</h3>
+            <div class="card-domain">geo.aiptv.io &middot; Beta</div>
             <p>
-              Multi-model brand citation intelligence across ChatGPT, Gemini, and Perplexity. Track whether AI assistants recommend your SaaS or cross-border brand over competitors with repeatable query benchmarks.
+              Multi-model brand citation intelligence across ChatGPT, Gemini, and Perplexity. Measure whether AI assistants recommend your SaaS or export brand over competitors with repeatable query benchmarks.
             </p>
+            <div class="mini-tags">
+              <span class="mini-tag">Citation Audits</span>
+              <span class="mini-tag">Competitor Share</span>
+              <span class="mini-tag">Cross-Border</span>
+            </div>
             <div>
               <a href="#updates" class="btn btn-secondary btn-sm">Request Beta Access</a>
             </div>
@@ -382,6 +422,11 @@ export function renderHubPage(): string {
             <p>
               High-precision structured extraction for complex PDFs, procurement tenders, compliance certificates, and multi-column product catalogs — engineered for downstream automation and AI agents.
             </p>
+            <div class="mini-tags">
+              <span class="mini-tag">Tender PDFs</span>
+              <span class="mini-tag">Catalog SKUs</span>
+              <span class="mini-tag">Strict Schema</span>
+            </div>
             <div>
               <a href="#updates" class="btn btn-secondary btn-sm">Join Roadmap Updates</a>
             </div>
@@ -421,11 +466,12 @@ export function renderHubPage(): string {
         <div class="cta-box">
           <div class="eyebrow">Stay Connected</div>
           <h2 style="margin-bottom:10px;">Get early access to new tools &amp; APIs</h2>
-          <p class="section-sub">Leave your email to receive sandbox credentials, beta invites, or discuss a custom enterprise integration.</p>
+          <p class="section-sub">Leave your email to receive sandbox credentials, beta invites, or discuss a custom integration.</p>
           <form id="hub-wl" class="wl-form">
             <input type="email" id="hub-email" required placeholder="you@company.com" />
             <select id="hub-interest">
               <option value="hub_license">Universal License (keys.aiptv.io)</option>
+              <option value="hub_agent_commerce">Agent Commerce Infrastructure (agents.aiptv.io)</option>
               <option value="hub_geo">AI Search Visibility (GEO Beta)</option>
               <option value="hub_data_api">Vertical Document Data API</option>
               <option value="hub_general">All New Releases</option>

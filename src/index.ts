@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { handleStripeWebhook } from "./webhooks";
 import { renderLandingPage } from "./landing";
 import { renderHubPage } from "./hub";
+import { agentRoutes, renderAgentLandingPage } from "./agents";
 
 type Bindings = {
   DB: D1Database;
@@ -63,12 +64,13 @@ async function requireTenantAuth(c: any, next: any) {
 }
 
 app.get("/", (c) => {
-  const host = new URL(c.req.url).hostname.toLowerCase();
-  if (host.startsWith("keys.")) {
-    return c.html(renderLandingPage());
-  }
+  const host = (c.req.header("host") || "").toLowerCase();
+  if (host.startsWith("keys.")) return c.html(renderLandingPage());
+  if (host.startsWith("agents.")) return c.html(renderAgentLandingPage());
   return c.html(renderHubPage());
 });
+
+app.route("/v1/agents", agentRoutes);
 
 app.post("/v1/waitlist", async (c) => {
   const { email, current_provider } = await c.req.json<{ email?: string; current_provider?: string }>();
