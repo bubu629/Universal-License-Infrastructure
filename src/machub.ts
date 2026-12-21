@@ -325,6 +325,95 @@ machubRoutes.post("/clusters", requireTenantAuth, async (c) => {
   });
 });
 
+// 3. 注册物理 Mac mini 节点（管理员主机 / 工作节点）
+machubRoutes.post("/nodes/register", requireTenantAuth, async (c) => {
+  const tenant = c.get("tenant");
+  const body = await c.req.json<{
+    cluster_id?: string;
+    role?: "control" | "worker";
+    hostname?: string;
+    serial_number?: string;
+    chip_model?: string;
+    ram_gb?: number;
+    storage_gb?: number;
+    tailscale_ip?: string;
+  }>().catch(() => ({} as any));
+
+  const clusterId = (body.cluster_id || "").trim();
+  const hostname = (body.hostname || "").trim();
+  const role: "control" | "worker" = body.role === "control" ? "control" : "worker";
+  if (!clusterId || !hostname) {
+    return c.json({ ok: false, error: "cluster_id and hostname are required" }, 400);
+  }
+
+  const cluster = await c.env.DB.prepare(
+    `SELECT id FROM machub_clusters WHERE id = ? AND tenant_id = ?`
+  ).bind(clusterId, tenant.id).first<any>();
+  if (!cluster) return c.json({ ok: false, error: "CLUSTER_NOT_FOUND" }, 404);
+
+  const nLimit = getPlanLimits(tenant.plan).machub_nodes;
+  const nCnt = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM machub_nodes WHERE tenant_id = ?`
+  ).bind(tenant.id).first<{ cnt: number }>();
+  if (isLimitExceeded(nCnt?.cnt || 0, nLimit)) {
+    return c.json({
+      ok: false,
+      error: "PLAN_NODE_LIMIT",
+      limit: nLimit,
+      message: `Your plan allows up to ${nLimit} Mac mini nodes. Upgrade to expand capacity.`,
+    }, 402);
+  }
+
+  if (role === "worker") {
+    const ctrl = await c.env.DB.prepare(
+      `SELECT id FROM machub_nodes WHERE cluster_id = ? AND role = 'control' LIMIT 1`
+    ).bind(clusterId).first<any>();
+    if (!ctrl) {
+      return c.json({
+        ok: false,
+        error: "CONTROL_HOST_REQUIRED",
+        message: "You must register a dedicated Mac mini control host (role: 'control') before onboarding worker nodes.",
+      }, 412);
+    }
+  }
+
+  const nodeId = `mac_${crypto.randomUUID().slice(0, 8)}`;
+  const rawAgentToken = `mch_${role}_${crypto.randomUUID().replace(/-/g, "")}`;
+  const tokenHash = await sha256Hex(rawAgentToken);
+
+  await c.env.DB.prepare(
+    `INSERT INTO machub_nodes (id, cluster_id, tenant_id, role, hostname, serial_number, chip_model, ram_gb, storage_gb, tailscale_ip, agent_token_hash, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
+  ).bind(
+    nodeId,
+    clusterId,
+    tenant.id,
+    role,
+    hostname.slice(0, 80),
+    body.serial_number || null,
+    body.chip_model || "Apple M4",
+    Number(body.ram_gb) || 16,
+    Number(body.storage_gb) || 512,
+    body.tailscale_ip || null,
+    tokenHash
+  ).run();
+
+  if (role === "control") {
+    await c.env.DB.prepare(
+      `UPDATE machub_clusters SET control_host_id = ?, status = 'active', updated_at = ? WHERE id = ?`
+    ).bind(nodeId, Math.floor(Date.now() / 1000), clusterId).run();
+  }
+
+  return c.json({
+    ok: true,
+    node_id: nodeId,
+    cluster_id: clusterId,
+    role,
+    agent_token: rawAgentToken,
+    note: "Install the Mac mini agent with agent_token; it is shown only once.",
+  });
+});
+
 // 4. 节点心跳上报（管理员主机同时拉取待执行指令队列）
 machubRoutes.post("/nodes/heartbeat", async (c) => {
   const auth = c.req.header("Authorization") || "";
