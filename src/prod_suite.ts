@@ -1,12 +1,29 @@
 import { Hono } from "hono";
 import { verifyStripeSignature } from "./webhooks";
+import {
+  FOUNDING_CAP,
+  PLAN_META,
+  STRIPE_ENTERPRISE_URL,
+  STRIPE_FOUNDING_URL,
+  STRIPE_PRO_URL,
+  getFoundingStatus,
+  getPlanLimits,
+  isLimitExceeded,
+  isPlaygroundTenant,
+  normalizePlan,
+} from "./plans";
 
 type ProdBindings = {
   DB: D1Database;
+  CACHE?: KVNamespace;
   ADMIN_SECRET?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM?: string;
   PLATFORM_STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PLINK_FOUNDING?: string;
+  STRIPE_PLINK_PRO?: string;
+  STRIPE_PLINK_ENTERPRISE?: string;
+  ENTERPRISE_MIN_CENTS?: string;
   TELEGRAM_BOT_TOKEN?: string;
   ADMIN_TELEGRAM_CHAT_ID?: string;
 };
@@ -87,6 +104,174 @@ async function sendResendEmail(env: ProdBindings, to: string, subject: string, h
 
 export const prodRoutes = new Hono<{ Bindings: ProdBindings; Variables: ProdVariables }>();
 
+// ===================== 0. 创始 100 名实时名额、自助免费开通与配额查询 =====================
+
+prodRoutes.get("/founding/status", async (c) => {
+  const status = await getFoundingStatus(c.env.DB);
+  return c.json({
+    ok: true,
+    ...status,
+    checkout_urls: {
+      founding: STRIPE_FOUNDING_URL,
+      pro: STRIPE_PRO_URL,
+      enterprise: STRIPE_ENTERPRISE_URL,
+    },
+  });
+});
+
+prodRoutes.post("/trial/signup", async (c) => {
+  const body = await c.req.json<{ name?: string; email?: string }>().catch(() => ({} as any));
+  const name = (body.name || "").trim().slice(0, 80);
+  const email = (body.email || "").trim().toLowerCase().slice(0, 160);
+  if (!name || !email || !email.includes("@")) {
+    return c.json({ ok: false, error: "INVALID_INPUT", message: "Please provide a valid name and email address." }, 400);
+  }
+
+  const ip = c.req.header("CF-Connecting-IP") || "unknown";
+  if (c.env.CACHE && ip !== "unknown") {
+    const rlKey = `trial_rl:${ip}`;
+    const cur = Number((await c.env.CACHE.get(rlKey)) || "0");
+    if (cur >= 5) {
+      return c.json({ ok: false, error: "RATE_LIMITED", message: "Too many free trial signups from this IP today." }, 429);
+    }
+    await c.env.CACHE.put(rlKey, String(cur + 1), { expirationTtl: 86400 });
+  }
+
+  const existing = await c.env.DB.prepare(`SELECT id FROM tenants WHERE email = ?`).bind(email).first<{ id: string }>();
+  if (existing) {
+    return c.json({
+      ok: false,
+      error: "EMAIL_ALREADY_REGISTERED",
+      message: "This email already has an account. Sign in with your existing API key or contact support.",
+    }, 409);
+  }
+
+  const founding = await getFoundingStatus(c.env.DB);
+  const assignedPlan = founding.open ? "founding" : "free";
+  const foundingSeat = founding.open ? founding.claimed + 1 : null;
+  const limits = getPlanLimits(assignedPlan);
+
+  const tenantId = `ten_${crypto.randomUUID().slice(0, 8)}`;
+  const rawApiKey = `uli_live_${crypto.randomUUID().replace(/-/g, "")}${crypto.randomUUID().slice(0, 8)}`;
+  const keyHash = await sha256Hex(rawApiKey);
+  const { publicKey, privateKey } = await generateEd25519KeyPair();
+
+  await c.env.DB.prepare(
+    `INSERT INTO tenants (id, name, email, api_key_hash, signing_public_key, signing_private_key, plan)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(tenantId, name, email, keyHash, publicKey, privateKey, assignedPlan).run();
+
+  const prodId = `prod_${crypto.randomUUID().slice(0, 8)}`;
+  const clusterId = `cls_${crypto.randomUUID().slice(0, 8)}`;
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO products (id, tenant_id, name, external_price_map, entitlement_type, max_activations, default_validity_days, grace_period_days, revoke_on_refund, delivery_channels)
+       VALUES (?, ?, 'Starter Product', '{}', 'license_key', 2, 365, 7, 1, '["email"]')`
+    ).bind(prodId, tenantId),
+    c.env.DB.prepare(
+      `INSERT INTO machub_clusters (id, tenant_id, name, region, status)
+       VALUES (?, ?, 'rack-01', 'global', 'pending_control')`
+    ).bind(clusterId, tenantId),
+  ]);
+
+  const isFounding = assignedPlan === "founding";
+  const subject = isFounding
+    ? `Welcome Founding Customer #${foundingSeat}/${FOUNDING_CAP} — Unlimited Free Trial Key`
+    : "Your AIPTV.io Free Limited Trial API Key (Keys + Agents + MacHub)";
+  const html = isFounding
+    ? [
+        `<h2>Welcome Founding Customer #${foundingSeat} / ${FOUNDING_CAP}, ${name}!</h2>`,
+        `<p>You have claimed one of the first ${FOUNDING_CAP} Founding seats with <strong>Unlimited Free Trial</strong> across all three services:</p>`,
+        `<p><strong>Unified API Key (save securely):</strong><br/><code>${rawApiKey}</code></p>`,
+        `<ul>`,
+        `<li><strong>Universal License:</strong> <a href="https://keys.aiptv.io/console">keys.aiptv.io/console</a> (Unlimited products & licenses)</li>`,
+        `<li><strong>Agent Commerce:</strong> <a href="https://agents.aiptv.io/console">agents.aiptv.io/console</a> (Unlimited AI agents)</li>`,
+        `<li><strong>MacHub Fleet Control:</strong> <a href="https://machub.aiptv.io/console">machub.aiptv.io/console</a> (Unlimited Mac mini nodes; starter cluster <code>${clusterId}</code> ready)</li>`,
+        `</ul>`,
+        `<p>Want to lock permanent Founding Pass perks? <a href="${STRIPE_FOUNDING_URL}">Founding Checkout</a>.</p>`,
+      ].join("")
+    : [
+        `<h2>Welcome to AIPTV.io Free Trial, ${name}!</h2>`,
+        `<p>All ${FOUNDING_CAP} Founding unlimited seats have been claimed. Your account starts on the <strong>Free Limited Trial</strong> tier:</p>`,
+        `<p><strong>Unified API Key (save securely):</strong><br/><code>${rawApiKey}</code></p>`,
+        `<ul>`,
+        `<li><strong>Universal License:</strong> <a href="https://keys.aiptv.io/console">keys.aiptv.io/console</a> (Up to ${limits.keys_products} products & ${limits.keys_entitlements} licenses)</li>`,
+        `<li><strong>Agent Commerce:</strong> <a href="https://agents.aiptv.io/console">agents.aiptv.io/console</a> (Up to ${limits.agents_credentials} AI agents)</li>`,
+        `<li><strong>MacHub Fleet Control:</strong> <a href="https://machub.aiptv.io/console">machub.aiptv.io/console</a> (Up to ${limits.machub_nodes} Mac mini nodes; starter cluster <code>${clusterId}</code> ready)</li>`,
+        `</ul>`,
+        `<p>Upgrade anytime: <a href="${STRIPE_PRO_URL}">PRO Tier</a> | <a href="${STRIPE_ENTERPRISE_URL}">Enterprise Tier</a>.</p>`,
+      ].join("");
+
+  const emailSent = await sendResendEmail(c.env, email, subject, html);
+
+  if (c.env.TELEGRAM_BOT_TOKEN && c.env.ADMIN_TELEGRAM_CHAT_ID) {
+    const tag = isFounding ? `🎉 Founding #${foundingSeat}/${FOUNDING_CAP} (Unlimited)` : "🆓 Free Limited Trial";
+    c.executionCtx.waitUntil(
+      fetch(`https://api.telegram.org/bot${c.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: c.env.ADMIN_TELEGRAM_CHAT_ID,
+          text: `${tag}\nName: ${name}\nEmail: ${email}\nTenant: ${tenantId}`,
+        }),
+      }).catch(() => {})
+    );
+  }
+
+  return c.json({
+    ok: true,
+    tenant_id: tenantId,
+    name,
+    email,
+    plan: assignedPlan,
+    founding_seat: foundingSeat,
+    remaining_founding_seats: Math.max(0, founding.remaining - (isFounding ? 1 : 0)),
+    api_key: rawApiKey,
+    product_id: prodId,
+    cluster_id: clusterId,
+    limits,
+    email_sent: emailSent,
+  });
+});
+
+prodRoutes.get("/usage", requireTenantAuth, async (c) => {
+  const tenant = c.get("tenant");
+  const planKey = normalizePlan(tenant.plan);
+  const meta = PLAN_META[planKey];
+
+  const [prods, ents, agts, clss, nodes, founding] = await Promise.all([
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM products WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM entitlements WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM agent_credentials WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM machub_clusters WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM machub_nodes WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>(),
+    getFoundingStatus(c.env.DB),
+  ]);
+
+  return c.json({
+    ok: true,
+    plan: planKey,
+    plan_label: meta.label,
+    is_unlimited: meta.unlimited,
+    is_free: planKey === "free",
+    upgrade_url: planKey === "pro" ? STRIPE_ENTERPRISE_URL : STRIPE_PRO_URL,
+    upgrade_urls: {
+      founding: STRIPE_FOUNDING_URL,
+      pro: STRIPE_PRO_URL,
+      enterprise: STRIPE_ENTERPRISE_URL,
+    },
+    founding,
+    usage: {
+      keys_products: prods?.cnt || 0,
+      keys_entitlements: ents?.cnt || 0,
+      agents_credentials: agts?.cnt || 0,
+      machub_clusters: clss?.cnt || 0,
+      machub_nodes: nodes?.cnt || 0,
+    },
+    limits: meta.limits,
+  });
+});
+
 // ===================== 1. KEYS 生产管理接口 =====================
 
 prodRoutes.get("/keys/overview", requireTenantAuth, async (c) => {
@@ -138,6 +323,22 @@ prodRoutes.post("/keys/products", requireTenantAuth, async (c) => {
   const name = (body.name || "").trim();
   if (!name) return c.json({ ok: false, error: "Product name is required" }, 400);
 
+  if (!isPlaygroundTenant(tenant.id)) {
+    const planKey = normalizePlan(tenant.plan);
+    const limit = getPlanLimits(planKey).keys_products;
+    const cnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM products WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>();
+    if (isLimitExceeded(cnt?.cnt || 0, limit)) {
+      return c.json({
+        ok: false,
+        error: "PLAN_PRODUCT_LIMIT",
+        plan: planKey,
+        limit,
+        message: `Your ${planKey.toUpperCase()} plan allows up to ${limit} products. Upgrade to expand capacity.`,
+        upgrade_url: planKey === "pro" ? STRIPE_ENTERPRISE_URL : STRIPE_PRO_URL,
+      }, 402);
+    }
+  }
+
   const id = `prod_${crypto.randomUUID().slice(0, 8)}`;
   const maxAct = Math.max(1, Number(body.max_activations) || 2);
   const days = Math.max(0, Number(body.default_validity_days) || 365);
@@ -164,6 +365,22 @@ prodRoutes.post("/keys/entitlements", requireTenantAuth, async (c) => {
   const email = (body.customer_email || "").trim().toLowerCase();
   if (!email || !email.includes("@")) {
     return c.json({ ok: false, error: "Valid customer_email is required" }, 400);
+  }
+
+  if (!isPlaygroundTenant(tenant.id)) {
+    const planKey = normalizePlan(tenant.plan);
+    const limit = getPlanLimits(planKey).keys_entitlements;
+    const cnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM entitlements WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>();
+    if (isLimitExceeded(cnt?.cnt || 0, limit)) {
+      return c.json({
+        ok: false,
+        error: "PLAN_LICENSE_LIMIT",
+        plan: planKey,
+        limit,
+        message: `Your ${planKey.toUpperCase()} plan allows up to ${limit} license keys. Upgrade to expand capacity.`,
+        upgrade_url: planKey === "pro" ? STRIPE_ENTERPRISE_URL : STRIPE_PRO_URL,
+      }, 402);
+    }
   }
 
   let productId = (body.product_id || "").trim();
@@ -284,13 +501,14 @@ prodRoutes.get("/admin/overview", async (c) => {
   const denied = requireAdmin(c);
   if (denied) return denied;
 
-  const [tenants, waitlist, feedback] = await Promise.all([
+  const [tenants, waitlist, feedback, founding] = await Promise.all([
     c.env.DB.prepare(
       `SELECT t.id, t.name, t.email, t.plan, t.created_at,
         (SELECT COUNT(*) FROM entitlements e WHERE e.tenant_id = t.id) AS license_count,
         (SELECT COUNT(*) FROM agent_credentials a WHERE a.tenant_id = t.id) AS agent_count,
-        (SELECT COUNT(*) FROM machub_clusters m WHERE m.tenant_id = t.id) AS cluster_count
-       FROM tenants t ORDER BY t.created_at DESC LIMIT 100`
+        (SELECT COUNT(*) FROM machub_clusters m WHERE m.tenant_id = t.id) AS cluster_count,
+        (SELECT COUNT(*) FROM machub_nodes n WHERE n.tenant_id = t.id) AS node_count
+       FROM tenants t ORDER BY t.created_at DESC LIMIT 120`
     ).all<any>(),
     c.env.DB.prepare(
       `SELECT id, email, current_provider, active_keys_estimate, created_at FROM waitlist ORDER BY created_at DESC LIMIT 100`
@@ -299,10 +517,12 @@ prodRoutes.get("/admin/overview", async (c) => {
       `SELECT id, site_host, page_path, category, contact, message, lang, status, created_at
        FROM feedback_tickets ORDER BY created_at DESC LIMIT 100`
     ).all<any>(),
+    getFoundingStatus(c.env.DB),
   ]);
 
   return c.json({
     ok: true,
+    founding,
     tenants: tenants.results || [],
     waitlist: waitlist.results || [],
     feedback: feedback.results || [],
@@ -314,10 +534,10 @@ prodRoutes.post("/admin/tenants/:id/plan", async (c) => {
   if (denied) return denied;
   const tenantId = c.req.param("id");
   const body = await c.req.json<{ plan?: string }>().catch(() => ({} as any));
-  const plan = ["free", "pro", "enterprise"].includes(body.plan || "") ? String(body.plan) : "pro";
+  const plan = normalizePlan(body.plan);
   const res = await c.env.DB.prepare(`UPDATE tenants SET plan = ? WHERE id = ?`).bind(plan, tenantId).run();
   if (!res.meta.changes) return c.json({ ok: false, error: "TENANT_NOT_FOUND" }, 404);
-  return c.json({ ok: true, tenant_id: tenantId, plan });
+  return c.json({ ok: true, tenant_id: tenantId, plan, limits: getPlanLimits(plan) });
 });
 
 prodRoutes.post("/admin/tenants/:id/rotate-key", async (c) => {
@@ -356,7 +576,7 @@ prodRoutes.post("/admin/feedback/:id/status", async (c) => {
   return c.json({ ok: true, ticket_id: fbId, status });
 });
 
-// ===================== 4. 平台级 Stripe $99 支付自动开通闭环 =====================
+// ===================== 4. 平台级 Stripe 支付自动开通（精确区分 Founding / Pro / Enterprise） =====================
 
 export async function handlePlatformStripeWebhook(c: any) {
   const secret = c.env.PLATFORM_STRIPE_WEBHOOK_SECRET;
@@ -377,15 +597,38 @@ export async function handlePlatformStripeWebhook(c: any) {
 
   const session = evt.data?.object || {};
   const email = (session.customer_details?.email || session.customer_email || "").trim().toLowerCase();
-  const name = (session.customer_details?.name || email.split("@")[0] || "Founding Operator").trim();
+  const name = (session.customer_details?.name || email.split("@")[0] || "Paid Operator").trim();
   if (!email || !email.includes("@")) {
     return c.json({ ok: true, ignored: true, reason: "no_customer_email" });
+  }
+
+  // 优先级 1: Stripe Payment Link 元数据 metadata.plan ("founding" | "pro" | "enterprise")
+  // 优先级 2: 环境变量绑定 plink_ ID (STRIPE_PLINK_FOUNDING / PRO / ENTERPRISE)
+  // 优先级 3: 金额阈值兜底 (默认 >= 9900 美分且为订阅 -> enterprise，或 >= ENTERPRISE_MIN_CENTS)
+  const metaPlan = String(session.metadata?.plan || "").toLowerCase();
+  const plink = String(session.payment_link || "");
+  const entMinCents = Number(c.env.ENTERPRISE_MIN_CENTS || 9900);
+  let assignedPlan: "founding" | "pro" | "enterprise" = "pro";
+
+  if (metaPlan === "founding" || metaPlan === "pro" || metaPlan === "enterprise") {
+    assignedPlan = metaPlan;
+  } else if (c.env.STRIPE_PLINK_ENTERPRISE && plink === c.env.STRIPE_PLINK_ENTERPRISE) {
+    assignedPlan = "enterprise";
+  } else if (c.env.STRIPE_PLINK_FOUNDING && plink === c.env.STRIPE_PLINK_FOUNDING) {
+    assignedPlan = "founding";
+  } else if (c.env.STRIPE_PLINK_PRO && plink === c.env.STRIPE_PLINK_PRO) {
+    assignedPlan = "pro";
+  } else if (Number(session.amount_total || 0) >= entMinCents && session.mode === "subscription") {
+    assignedPlan = "enterprise";
+  } else if (Number(session.amount_total || 0) >= 19900) {
+    assignedPlan = "enterprise";
+  } else {
+    assignedPlan = "pro";
   }
 
   let existing = await c.env.DB.prepare(`SELECT id FROM tenants WHERE email = ?`).bind(email).first<{ id: string }>();
   const tenantId = existing?.id || `ten_${crypto.randomUUID().slice(0, 8)}`;
 
-  // 幂等检查
   const dup = await c.env.DB.prepare(
     `SELECT id FROM payment_events WHERE tenant_id = ? AND provider = 'stripe_platform' AND provider_event_id = ?`
   ).bind(tenantId, evt.id).first();
@@ -396,14 +639,14 @@ export async function handlePlatformStripeWebhook(c: any) {
 
   if (existing) {
     await c.env.DB.prepare(
-      `UPDATE tenants SET name = ?, api_key_hash = ?, plan = 'pro' WHERE id = ?`
-    ).bind(name, keyHash, tenantId).run();
+      `UPDATE tenants SET name = ?, api_key_hash = ?, plan = ? WHERE id = ?`
+    ).bind(name, keyHash, assignedPlan, tenantId).run();
   } else {
     const { publicKey, privateKey } = await generateEd25519KeyPair();
     await c.env.DB.prepare(
       `INSERT INTO tenants (id, name, email, api_key_hash, signing_public_key, signing_private_key, plan)
-       VALUES (?, ?, ?, ?, ?, ?, 'pro')`
-    ).bind(tenantId, name, email, keyHash, publicKey, privateKey).run();
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(tenantId, name, email, keyHash, publicKey, privateKey, assignedPlan).run();
   }
 
   await c.env.DB.prepare(
@@ -411,31 +654,37 @@ export async function handlePlatformStripeWebhook(c: any) {
      VALUES (?, ?, 'stripe_platform', ?, ?, ?, ?, ?, 'processed')`
   ).bind(`pe_${crypto.randomUUID().slice(0, 8)}`, tenantId, evt.id, evt.type, session.id || null, email, rawBody.slice(0, 4000)).run();
 
-  // 预建默认产品与首个机柜集群
-  const prodId = `prod_${crypto.randomUUID().slice(0, 8)}`;
-  await c.env.DB.prepare(
-    `INSERT INTO products (id, tenant_id, name, external_price_map, entitlement_type, max_activations, default_validity_days, grace_period_days, revoke_on_refund, delivery_channels)
-     VALUES (?, ?, 'Default Pro License', '{}', 'license_key', 3, 365, 7, 1, '["email"]')`
-  ).bind(prodId, tenantId).run();
+  const existingProd = await c.env.DB.prepare(`SELECT id FROM products WHERE tenant_id = ? LIMIT 1`).bind(tenantId).first<{ id: string }>();
+  if (!existingProd) {
+    const prodId = `prod_${crypto.randomUUID().slice(0, 8)}`;
+    await c.env.DB.prepare(
+      `INSERT INTO products (id, tenant_id, name, external_price_map, entitlement_type, max_activations, default_validity_days, grace_period_days, revoke_on_refund, delivery_channels)
+       VALUES (?, ?, 'Default Production License', '{}', 'license_key', 3, 365, 7, 1, '["email"]')`
+    ).bind(prodId, tenantId).run();
+  }
 
-  const clusterId = `cls_${crypto.randomUUID().slice(0, 8)}`;
-  await c.env.DB.prepare(
-    `INSERT INTO machub_clusters (id, tenant_id, name, region, status) VALUES (?, ?, 'rack-01', 'global', 'pending_control')`
-  ).bind(clusterId, tenantId).run();
+  const existingCls = await c.env.DB.prepare(`SELECT id FROM machub_clusters WHERE tenant_id = ? LIMIT 1`).bind(tenantId).first<{ id: string }>();
+  let clusterId = existingCls?.id || "";
+  if (!clusterId) {
+    clusterId = `cls_${crypto.randomUUID().slice(0, 8)}`;
+    await c.env.DB.prepare(
+      `INSERT INTO machub_clusters (id, tenant_id, name, region, status) VALUES (?, ?, 'rack-01', 'global', 'pending_control')`
+    ).bind(clusterId, tenantId).run();
+  }
 
+  const tierLabel = PLAN_META[assignedPlan].label;
   const html = [
-    `<h2>Welcome to AIPTV.io Founding Pro Bundle!</h2>`,
-    `<p>Hi ${name}, your unified production account is now active across all three services:</p>`,
+    `<h2>Welcome to AIPTV.io — ${tierLabel}!</h2>`,
+    `<p>Hi ${name}, your unified <strong>${assignedPlan.toUpperCase()}</strong> account is now active across all three services:</p>`,
     `<p><strong>Unified Production API Key (save securely):</strong><br/><code>${rawApiKey}</code></p>`,
     `<ul>`,
     `<li><strong>Universal License Console:</strong> <a href="https://keys.aiptv.io/console">https://keys.aiptv.io/console</a></li>`,
     `<li><strong>Agent Commerce Console:</strong> <a href="https://agents.aiptv.io/console">https://agents.aiptv.io/console</a></li>`,
-    `<li><strong>MacHub Fleet Console:</strong> <a href="https://machub.aiptv.io/console">https://machub.aiptv.io/console</a> (Pre-created cluster: <code>${clusterId}</code>)</li>`,
+    `<li><strong>MacHub Fleet Console:</strong> <a href="https://machub.aiptv.io/console">https://machub.aiptv.io/console</a> (Starter cluster: <code>${clusterId}</code>)</li>`,
     `</ul>`,
-    `<p>Paste your API key into any console above to get started immediately.</p>`,
   ].join("");
 
-  const emailSent = await sendResendEmail(c.env, email, "Your AIPTV.io Production API Key & Consoles", html);
+  const emailSent = await sendResendEmail(c.env, email, `Your AIPTV.io ${assignedPlan.toUpperCase()} Production API Key`, html);
 
   if (c.env.TELEGRAM_BOT_TOKEN && c.env.ADMIN_TELEGRAM_CHAT_ID) {
     c.executionCtx.waitUntil(
@@ -444,13 +693,13 @@ export async function handlePlatformStripeWebhook(c: any) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: c.env.ADMIN_TELEGRAM_CHAT_ID,
-          text: `💰 New Founding Pro Purchase!\nName: ${name}\nEmail: ${email}\nTenant: ${tenantId}\nEmail Sent: ${emailSent}`,
+          text: `💰 New ${assignedPlan.toUpperCase()} Purchase!\nName: ${name}\nEmail: ${email}\nTenant: ${tenantId}\nPaymentLink: ${plink || "-"}\nEmail Sent: ${emailSent}`,
         }),
       }).catch(() => {})
     );
   }
 
-  return c.json({ ok: true, tenant_id: tenantId, cluster_id: clusterId, email_sent: emailSent });
+  return c.json({ ok: true, tenant_id: tenantId, plan: assignedPlan, cluster_id: clusterId, email_sent: emailSent });
 }
 
 // ===================== 5. 共享控制台样式 =====================
@@ -481,7 +730,7 @@ code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:rgba(
 input, select, textarea { background:#090e1b; border:1px solid rgba(148,163,184,0.28); color:var(--text); border-radius:8px; padding:8px 11px; font-size:13px; font-family:inherit; }
 input:focus, select:focus, textarea:focus { outline:none; border-color:var(--accent); }
 .card { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:18px; margin-bottom:16px; }
-.auth-box { max-width:560px; margin:56px auto; padding:28px; }
+.auth-box { max-width:580px; margin:48px auto; padding:28px; }
 .auth-box h1 { margin:0 0 8px; font-size:24px; }
 .auth-box p { margin:0 0 18px; color:var(--muted); font-size:14px; }
 .kpi-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
@@ -552,9 +801,28 @@ export function renderKeysConsolePage(): string {
         <a href="https://keys.aiptv.io/" class="btn btn-secondary btn-sm">Back to Landing</a>
       </div>
       <div id="auth-err" style="color:#f87171;font-size:13px;margin-top:12px;min-height:18px;"></div>
+
+      <div style="border-top:1px solid var(--border);margin-top:18px;padding-top:16px;" id="trial">
+        <div id="founding-title" style="font-size:12.5px;font-weight:700;color:#34d399;margin-bottom:6px;">FOUNDING 100 — UNLIMITED FREE TRIAL (NO CREDIT CARD)</div>
+        <p id="founding-sub" style="margin:0 0 10px;font-size:12.5px;color:var(--muted);">First 100 customers unlock unlimited free trial across Keys, Agents & MacHub. Paid tiers (Pro & Enterprise) apply after 100 seats fill.</p>
+        <div class="form-row">
+          <input type="text" id="tr-name" placeholder="Your name / company" style="flex:1;min-width:140px;" />
+          <input type="email" id="tr-email" placeholder="you@company.com" style="flex:1;min-width:170px;" />
+          <button type="button" id="btn-trial" class="btn btn-green">Claim Free Trial</button>
+        </div>
+        <div id="tr-msg" style="font-size:12.5px;margin-top:8px;min-height:18px;"></div>
+      </div>
     </div>
 
     <div id="app-view" class="hidden">
+      <div id="quota-bar" class="banner-ok hidden" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <span id="quota-text"></span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a id="quota-up-pro" href="${STRIPE_PRO_URL}" target="_blank" rel="noopener" class="btn btn-primary btn-sm hidden">Upgrade Pro →</a>
+          <a id="quota-up-ent" href="${STRIPE_ENTERPRISE_URL}" target="_blank" rel="noopener" class="btn btn-amber btn-sm hidden">Upgrade Enterprise →</a>
+        </div>
+      </div>
+
       <div class="kpi-grid">
         <div class="kpi"><div class="kpi-label">Products</div><div class="kpi-val" id="k-prods">0</div></div>
         <div class="kpi"><div class="kpi-label">Active Licenses</div><div class="kpi-val" id="k-ents" style="color:#34d399;">0</div></div>
@@ -564,12 +832,12 @@ export function renderKeysConsolePage(): string {
 
       <div id="mint-reveal" class="banner-ok hidden">
         <div class="sec-head" style="margin-bottom:6px;">
-          <strong>New Production License Key Minted</strong>
+          <strong>Important Key — Copy & Save Securely</strong>
           <button type="button" id="btn-hide-reveal" class="btn btn-secondary btn-sm">Dismiss</button>
         </div>
         <pre id="mint-reveal-text"></pre>
         <div style="margin-top:8px;">
-          <button type="button" id="btn-copy-mint" class="btn btn-green btn-sm">Copy License Key</button>
+          <button type="button" id="btn-copy-mint" class="btn btn-green btn-sm">Copy Key</button>
         </div>
       </div>
 
@@ -631,6 +899,18 @@ export function renderKeysConsolePage(): string {
   <div id="toast" class="toast"></div>
 
   <script>
+    function getSsoKey() {
+      var m = document.cookie.match(/(?:^|; )aiptv_sso_key=([^;]*)/);
+      return m ? decodeURIComponent(m[1]) : "";
+    }
+    function setSsoKey(k) {
+      var dom = (location.hostname || "").endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
+      document.cookie = "aiptv_sso_key=" + encodeURIComponent(k) + "; path=/" + dom + "; max-age=2592000; SameSite=Lax; Secure";
+    }
+    function clearSsoKey() {
+      var dom = (location.hostname || "").endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
+      document.cookie = "aiptv_sso_key=; path=/" + dom + "; max-age=0; SameSite=Lax; Secure";
+    }
     var STORE = "aiptv_keys_api_key";
     var st = { apiKey: "", data: null, lastKey: "" };
 
@@ -642,10 +922,22 @@ export function renderKeysConsolePage(): string {
       el.textContent = msg; el.style.display = "block";
       clearTimeout(el._t); el._t = setTimeout(function () { el.style.display = "none"; }, 3200);
     }
-    function copyText(txt, label) {
-      navigator.clipboard.writeText(txt).then(function () { toast(label || "Copied"); });
-    }
+    function copyText(txt, label) { navigator.clipboard.writeText(txt).then(function () { toast(label || "Copied"); }); }
     function fmtDate(ts) { return ts ? new Date(Number(ts) * 1000).toISOString().slice(0, 10) : "Lifetime"; }
+
+    async function loadFoundingBadge() {
+      try {
+        var r = await fetch("/v1/prod/founding/status");
+        var d = await r.json();
+        if (!d.ok) return;
+        if (d.open) {
+          document.getElementById("founding-title").textContent = "FOUNDING 100 — UNLIMITED FREE TRIAL (" + d.remaining + " / " + d.cap + " SPOTS LEFT)";
+        } else {
+          document.getElementById("founding-title").textContent = "FREE LIMITED TRIAL (100 FOUNDING SPOTS CLAIMED)";
+          document.getElementById("founding-sub").textContent = "Start free with up to 25 License Keys, 5 AI Agents, and 10 Mac mini nodes on MacHub — upgrade to Pro or Enterprise anytime.";
+        }
+      } catch (e) {}
+    }
 
     async function api(path, method, body) {
       var res = await fetch(path, {
@@ -657,6 +949,31 @@ export function renderKeysConsolePage(): string {
       return { ok: res.ok, status: res.status, data: data };
     }
 
+    async function loadQuotaBar() {
+      var u = await api("/v1/prod/usage", "GET");
+      if (!u.ok) return;
+      var bar = document.getElementById("quota-bar");
+      var txt = document.getElementById("quota-text");
+      var btnPro = document.getElementById("quota-up-pro");
+      var btnEnt = document.getElementById("quota-up-ent");
+      var d = u.data;
+      if (d.is_unlimited) {
+        txt.textContent = d.plan_label + " — Unlimited Licenses, Products, AI Agents & MacHub Nodes";
+        btnPro.classList.add("hidden");
+        btnEnt.classList.add("hidden");
+      } else {
+        txt.textContent = d.plan_label + " — Licenses: " + d.usage.keys_entitlements + "/" + d.limits.keys_entitlements + " · Products: " + d.usage.keys_products + "/" + d.limits.keys_products + " · MacHub Nodes: " + d.usage.machub_nodes + "/" + d.limits.machub_nodes;
+        if (d.plan === "free") {
+          btnPro.classList.remove("hidden");
+          btnEnt.classList.remove("hidden");
+        } else {
+          btnPro.classList.add("hidden");
+          btnEnt.classList.remove("hidden");
+        }
+      }
+      bar.classList.remove("hidden");
+    }
+
     async function connect(key) {
       st.apiKey = (key || "").trim();
       document.getElementById("auth-err").textContent = "";
@@ -666,28 +983,26 @@ export function renderKeysConsolePage(): string {
         document.getElementById("auth-err").textContent = "Auth failed (" + r.status + "): " + (r.data.error || "Invalid key");
         return;
       }
-      localStorage.setItem(STORE, st.apiKey);
+      localStorage.setItem(STORE, st.apiKey); setSsoKey(st.apiKey);
       st.data = r.data;
       document.getElementById("auth-view").classList.add("hidden");
       document.getElementById("app-view").classList.remove("hidden");
       document.getElementById("btn-refresh").classList.remove("hidden");
       document.getElementById("btn-logout").classList.remove("hidden");
       render();
+      await loadQuotaBar();
     }
 
     async function refresh() {
       var r = await api("/v1/prod/keys/overview", "GET");
-      if (r.ok) { st.data = r.data; render(); }
+      if (r.ok) { st.data = r.data; render(); await loadQuotaBar(); }
     }
 
     function render() {
       var d = st.data;
       if (!d) return;
       var t = d.tenant;
-      var prods = d.products || [];
-      var ents = d.entitlements || [];
-      var acts = d.activations || [];
-      var provs = d.providers || [];
+      var prods = d.products || [], ents = d.entitlements || [], acts = d.activations || [], provs = d.providers || [];
       var activeEnts = 0, activeActs = 0;
       for (var i = 0; i < ents.length; i++) if (ents[i].status === "active") activeEnts++;
       for (var j = 0; j < acts.length; j++) if (acts[j].status === "active") activeActs++;
@@ -748,9 +1063,10 @@ export function renderKeysConsolePage(): string {
     }
 
     document.getElementById("btn-login").onclick = function () { connect(document.getElementById("key-input").value); };
+    document.getElementById("key-input").addEventListener("keydown", function (e) { if (e.key === "Enter") connect(this.value); });
     document.getElementById("btn-refresh").onclick = refresh;
     document.getElementById("btn-logout").onclick = function () {
-      localStorage.removeItem(STORE);
+      localStorage.removeItem(STORE); clearSsoKey();
       st = { apiKey: "", data: null, lastKey: "" };
       document.getElementById("auth-view").classList.remove("hidden");
       document.getElementById("app-view").classList.add("hidden");
@@ -759,8 +1075,29 @@ export function renderKeysConsolePage(): string {
       document.getElementById("nav-tenant").textContent = "";
     };
     document.getElementById("btn-hide-reveal").onclick = function () { document.getElementById("mint-reveal").classList.add("hidden"); };
-    document.getElementById("btn-copy-mint").onclick = function () { copyText(st.lastKey, "License key copied"); };
+    document.getElementById("btn-copy-mint").onclick = function () { copyText(st.lastKey, "Key copied"); };
     document.getElementById("btn-copy-pub").onclick = function () { copyText(document.getElementById("t-pubkey").textContent, "Ed25519 public key copied"); };
+
+    document.getElementById("btn-trial").onclick = async function () {
+      var name = document.getElementById("tr-name").value.trim();
+      var email = document.getElementById("tr-email").value.trim();
+      var msg = document.getElementById("tr-msg");
+      if (!name || !email) { msg.style.color = "#f87171"; msg.textContent = "Name and email required."; return; }
+      msg.style.color = "#93c5fd"; msg.textContent = "Provisioning account...";
+      var res = await fetch("/v1/prod/trial/signup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, email: email })
+      });
+      var d = await res.json().catch(function () { return {}; });
+      if (!res.ok) { msg.style.color = "#f87171"; msg.textContent = d.message || d.error || "Signup failed"; return; }
+      st.lastKey = d.api_key;
+      document.getElementById("key-input").value = d.api_key;
+      await connect(d.api_key);
+      var note = d.founding_seat ? ("FOUNDING #" + d.founding_seat + "/100 UNLIMITED API KEY: ") : "FREE TRIAL API KEY: ";
+      document.getElementById("mint-reveal-text").textContent = note + d.api_key;
+      document.getElementById("mint-reveal").classList.remove("hidden");
+      toast(d.founding_seat ? ("Claimed Founding Seat #" + d.founding_seat + "!") : "Free Trial activated!");
+    };
 
     document.getElementById("btn-save-wh").onclick = async function () {
       var sec = document.getElementById("wh-secret").value.trim();
@@ -780,7 +1117,7 @@ export function renderKeysConsolePage(): string {
         max_activations: Number(document.getElementById("prod-seats").value) || 2,
         default_validity_days: Number(document.getElementById("prod-days").value) || 365
       });
-      if (!r.ok) return toast("Error: " + (r.data.error || r.status));
+      if (!r.ok) return toast(r.data.message || ("Error: " + (r.data.error || r.status)));
       document.getElementById("prod-name").value = "";
       toast("Product created: " + r.data.product_id);
       refresh();
@@ -796,7 +1133,7 @@ export function renderKeysConsolePage(): string {
         validity_days: Number(document.getElementById("mint-days").value),
         send_email: document.getElementById("mint-send-email").checked
       });
-      if (!r.ok) return toast("Error: " + (r.data.error || r.status));
+      if (!r.ok) return toast(r.data.message || ("Error: " + (r.data.error || r.status)));
       st.lastKey = r.data.license_key;
       document.getElementById("mint-reveal-text").textContent = "License Key: " + r.data.license_key + " | Buyer: " + r.data.customer_email + " | Email Sent: " + Boolean(r.data.email_sent);
       document.getElementById("mint-reveal").classList.remove("hidden");
@@ -820,7 +1157,8 @@ export function renderKeysConsolePage(): string {
       }
     });
 
-    var saved = localStorage.getItem(STORE);
+    loadFoundingBadge();
+    var saved = getSsoKey() || localStorage.getItem(STORE);
     if (saved) { document.getElementById("key-input").value = saved; connect(saved); }
   </script>
 </body>
@@ -865,9 +1203,28 @@ export function renderAgentsConsolePage(): string {
         <button type="button" id="btn-login" class="btn btn-primary">Connect Console</button>
       </div>
       <div id="auth-err" style="color:#f87171;font-size:13px;margin-top:12px;min-height:18px;"></div>
+
+      <div style="border-top:1px solid var(--border);margin-top:18px;padding-top:16px;" id="trial">
+        <div id="founding-title" style="font-size:12.5px;font-weight:700;color:#34d399;margin-bottom:6px;">FOUNDING 100 — UNLIMITED FREE TRIAL (NO CREDIT CARD)</div>
+        <p id="founding-sub" style="margin:0 0 10px;font-size:12.5px;color:var(--muted);">First 100 customers unlock unlimited free trial across Keys, Agents & MacHub. Paid tiers (Pro & Enterprise) apply after 100 seats fill.</p>
+        <div class="form-row">
+          <input type="text" id="tr-name" placeholder="Your name / company" style="flex:1;min-width:140px;" />
+          <input type="email" id="tr-email" placeholder="you@company.com" style="flex:1;min-width:170px;" />
+          <button type="button" id="btn-trial" class="btn btn-green">Claim Free Trial</button>
+        </div>
+        <div id="tr-msg" style="font-size:12.5px;margin-top:8px;min-height:18px;"></div>
+      </div>
     </div>
 
     <div id="app-view" class="hidden">
+      <div id="quota-bar" class="banner-ok hidden" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <span id="quota-text"></span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a id="quota-up-pro" href="${STRIPE_PRO_URL}" target="_blank" rel="noopener" class="btn btn-primary btn-sm hidden">Upgrade Pro →</a>
+          <a id="quota-up-ent" href="${STRIPE_ENTERPRISE_URL}" target="_blank" rel="noopener" class="btn btn-amber btn-sm hidden">Upgrade Enterprise →</a>
+        </div>
+      </div>
+
       <div class="kpi-grid">
         <div class="kpi"><div class="kpi-label">Total AI Agents</div><div class="kpi-val" id="a-total">0</div></div>
         <div class="kpi"><div class="kpi-label">Active Agents</div><div class="kpi-val" id="a-active" style="color:#34d399;">0</div></div>
@@ -877,12 +1234,12 @@ export function renderAgentsConsolePage(): string {
 
       <div id="tok-reveal" class="banner-ok hidden">
         <div class="sec-head" style="margin-bottom:6px;">
-          <strong>Agent Credential Issued — Copy Token Now (Shown Once)</strong>
+          <strong>Important Token — Copy & Save Securely (Shown Once)</strong>
           <button type="button" id="btn-hide-tok" class="btn btn-secondary btn-sm">Dismiss</button>
         </div>
         <pre id="tok-reveal-text"></pre>
         <div style="margin-top:8px;">
-          <button type="button" id="btn-copy-tok" class="btn btn-green btn-sm">Copy Agent Token</button>
+          <button type="button" id="btn-copy-tok" class="btn btn-green btn-sm">Copy Token</button>
         </div>
       </div>
 
@@ -916,6 +1273,18 @@ export function renderAgentsConsolePage(): string {
   <div id="toast" class="toast"></div>
 
   <script>
+    function getSsoKey() {
+      var m = document.cookie.match(/(?:^|; )aiptv_sso_key=([^;]*)/);
+      return m ? decodeURIComponent(m[1]) : "";
+    }
+    function setSsoKey(k) {
+      var dom = (location.hostname || "").endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
+      document.cookie = "aiptv_sso_key=" + encodeURIComponent(k) + "; path=/" + dom + "; max-age=2592000; SameSite=Lax; Secure";
+    }
+    function clearSsoKey() {
+      var dom = (location.hostname || "").endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
+      document.cookie = "aiptv_sso_key=; path=/" + dom + "; max-age=0; SameSite=Lax; Secure";
+    }
     var STORE = "aiptv_agents_api_key";
     var st = { apiKey: "", creds: [], logs: [], lastTok: "" };
 
@@ -930,6 +1299,20 @@ export function renderAgentsConsolePage(): string {
     function copyText(txt, label) { navigator.clipboard.writeText(txt).then(function () { toast(label || "Copied"); }); }
     function usd(cents) { return "$" + (Number(cents || 0) / 100).toFixed(2); }
 
+    async function loadFoundingBadge() {
+      try {
+        var r = await fetch("/v1/prod/founding/status");
+        var d = await r.json();
+        if (!d.ok) return;
+        if (d.open) {
+          document.getElementById("founding-title").textContent = "FOUNDING 100 — UNLIMITED FREE TRIAL (" + d.remaining + " / " + d.cap + " SPOTS LEFT)";
+        } else {
+          document.getElementById("founding-title").textContent = "FREE LIMITED TRIAL (100 FOUNDING SPOTS CLAIMED)";
+          document.getElementById("founding-sub").textContent = "Start free with up to 5 AI Agents, 25 License Keys, and 10 Mac mini nodes on MacHub — upgrade to Pro or Enterprise anytime.";
+        }
+      } catch (e) {}
+    }
+
     async function api(path, method, body) {
       var res = await fetch(path, {
         method: method || "GET",
@@ -938,6 +1321,31 @@ export function renderAgentsConsolePage(): string {
       });
       var data = await res.json().catch(function () { return {}; });
       return { ok: res.ok, status: res.status, data: data };
+    }
+
+    async function loadQuotaBar() {
+      var u = await api("/v1/prod/usage", "GET");
+      if (!u.ok) return;
+      var bar = document.getElementById("quota-bar");
+      var txt = document.getElementById("quota-text");
+      var btnPro = document.getElementById("quota-up-pro");
+      var btnEnt = document.getElementById("quota-up-ent");
+      var d = u.data;
+      if (d.is_unlimited) {
+        txt.textContent = d.plan_label + " — Unlimited AI Agents, Licenses & MacHub Nodes";
+        btnPro.classList.add("hidden");
+        btnEnt.classList.add("hidden");
+      } else {
+        txt.textContent = d.plan_label + " — AI Agents: " + d.usage.agents_credentials + "/" + d.limits.agents_credentials + " · Licenses: " + d.usage.keys_entitlements + "/" + d.limits.keys_entitlements + " · MacHub Nodes: " + d.usage.machub_nodes + "/" + d.limits.machub_nodes;
+        if (d.plan === "free") {
+          btnPro.classList.remove("hidden");
+          btnEnt.classList.remove("hidden");
+        } else {
+          btnPro.classList.add("hidden");
+          btnEnt.classList.remove("hidden");
+        }
+      }
+      bar.classList.remove("hidden");
     }
 
     async function connect(key) {
@@ -949,7 +1357,7 @@ export function renderAgentsConsolePage(): string {
         document.getElementById("auth-err").textContent = "Auth failed (" + me.status + "): " + (me.data.error || "Invalid key");
         return;
       }
-      localStorage.setItem(STORE, st.apiKey);
+      localStorage.setItem(STORE, st.apiKey); setSsoKey(st.apiKey);
       document.getElementById("nav-tenant").textContent = me.data.tenant.name + " (" + String(me.data.tenant.plan || "free").toUpperCase() + ")";
       document.getElementById("auth-view").classList.add("hidden");
       document.getElementById("app-view").classList.remove("hidden");
@@ -966,6 +1374,7 @@ export function renderAgentsConsolePage(): string {
       st.creds = (cRes.data && cRes.data.credentials) || [];
       st.logs = (uRes.data && uRes.data.logs) || [];
       render();
+      await loadQuotaBar();
     }
 
     function render() {
@@ -1020,9 +1429,10 @@ export function renderAgentsConsolePage(): string {
     }
 
     document.getElementById("btn-login").onclick = function () { connect(document.getElementById("key-input").value); };
+    document.getElementById("key-input").addEventListener("keydown", function (e) { if (e.key === "Enter") connect(this.value); });
     document.getElementById("btn-refresh").onclick = refresh;
     document.getElementById("btn-logout").onclick = function () {
-      localStorage.removeItem(STORE);
+      localStorage.removeItem(STORE); clearSsoKey();
       st = { apiKey: "", creds: [], logs: [], lastTok: "" };
       document.getElementById("auth-view").classList.remove("hidden");
       document.getElementById("app-view").classList.add("hidden");
@@ -1031,7 +1441,28 @@ export function renderAgentsConsolePage(): string {
       document.getElementById("nav-tenant").textContent = "";
     };
     document.getElementById("btn-hide-tok").onclick = function () { document.getElementById("tok-reveal").classList.add("hidden"); };
-    document.getElementById("btn-copy-tok").onclick = function () { copyText(st.lastTok, "Agent token copied"); };
+    document.getElementById("btn-copy-tok").onclick = function () { copyText(st.lastTok, "Token copied"); };
+
+    document.getElementById("btn-trial").onclick = async function () {
+      var name = document.getElementById("tr-name").value.trim();
+      var email = document.getElementById("tr-email").value.trim();
+      var msg = document.getElementById("tr-msg");
+      if (!name || !email) { msg.style.color = "#f87171"; msg.textContent = "Name and email required."; return; }
+      msg.style.color = "#93c5fd"; msg.textContent = "Provisioning account...";
+      var res = await fetch("/v1/prod/trial/signup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, email: email })
+      });
+      var d = await res.json().catch(function () { return {}; });
+      if (!res.ok) { msg.style.color = "#f87171"; msg.textContent = d.message || d.error || "Signup failed"; return; }
+      st.lastTok = d.api_key;
+      document.getElementById("key-input").value = d.api_key;
+      await connect(d.api_key);
+      var note = d.founding_seat ? ("FOUNDING #" + d.founding_seat + "/100 UNLIMITED API KEY: ") : "FREE TRIAL API KEY: ";
+      document.getElementById("tok-reveal-text").textContent = note + d.api_key;
+      document.getElementById("tok-reveal").classList.remove("hidden");
+      toast(d.founding_seat ? ("Claimed Founding Seat #" + d.founding_seat + "!") : "Free Trial activated!");
+    };
 
     document.getElementById("btn-create-ag").onclick = async function () {
       var name = document.getElementById("ag-name").value.trim();
@@ -1044,7 +1475,7 @@ export function renderAgentsConsolePage(): string {
         spending_limit_cents: Number(document.getElementById("ag-cents").value) || 2500,
         payment_protocol: document.getElementById("ag-proto").value
       });
-      if (!r.ok) return toast("Error: " + (r.data.error || r.status));
+      if (!r.ok) return toast(r.data.message || ("Error: " + (r.data.error || r.status)));
       st.lastTok = r.data.agent_token || r.data.token || "";
       document.getElementById("tok-reveal-text").textContent = "Agent ID: " + (r.data.agent_id || r.data.id) + " | Token: " + st.lastTok;
       document.getElementById("tok-reveal").classList.remove("hidden");
@@ -1071,7 +1502,8 @@ export function renderAgentsConsolePage(): string {
       }
     });
 
-    var saved = localStorage.getItem(STORE);
+    loadFoundingBadge();
+    var saved = getSsoKey() || localStorage.getItem(STORE);
     if (saved) { document.getElementById("key-input").value = saved; connect(saved); }
   </script>
 </body>
@@ -1109,7 +1541,7 @@ export function renderAdminConsolePage(): string {
   <main class="wrap">
     <div id="auth-view" class="card auth-box">
       <h1>Platform Admin Login</h1>
-      <p>Enter your Cloudflare Worker <code>ADMIN_SECRET</code> to provision paid operators across Keys, Agents & MacHub, manage waitlist leads, and resolve customer feedback tickets.</p>
+      <p>Enter your Cloudflare Worker <code>ADMIN_SECRET</code> to manage Founding 100 seats, Pro & Enterprise tiers, waitlist leads, and customer feedback tickets.</p>
       <div class="form-row">
         <input type="password" id="sec-input" placeholder="adm_..." style="flex:1;min-width:240px;" />
         <button type="button" id="btn-login" class="btn btn-primary">Unlock Admin</button>
@@ -1119,9 +1551,9 @@ export function renderAdminConsolePage(): string {
 
     <div id="app-view" class="hidden">
       <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">Founding 100 Seats</div><div class="kpi-val" id="ad-founding" style="color:#34d399;">0 / 100</div></div>
+        <div class="kpi"><div class="kpi-label">Paid (Pro / Ent)</div><div class="kpi-val" id="ad-paid" style="color:#60a5fa;">0</div></div>
         <div class="kpi"><div class="kpi-label">Total Tenants</div><div class="kpi-val" id="ad-tenants">0</div></div>
-        <div class="kpi"><div class="kpi-label">Pro / Paid Tenants</div><div class="kpi-val" id="ad-pro" style="color:#34d399;">0</div></div>
-        <div class="kpi"><div class="kpi-label">Waitlist Leads</div><div class="kpi-val" id="ad-wl" style="color:#60a5fa;">0</div></div>
         <div class="kpi"><div class="kpi-label">Open Feedback</div><div class="kpi-val" id="ad-fb" style="color:#fbbf24;">0</div></div>
       </div>
 
@@ -1137,11 +1569,16 @@ export function renderAdminConsolePage(): string {
       </div>
 
       <div class="card">
-        <div class="sec-head"><h3>One-Click Provision Paid Customer (All 3 Services + Welcome Email)</h3></div>
+        <div class="sec-head"><h3>One-Click Provision Customer (All 3 Services + Welcome Email)</h3></div>
         <div class="form-row">
           <input type="text" id="op-name" placeholder="Company / Operator name" style="min-width:180px;" />
           <input type="email" id="op-email" placeholder="founder@company.com" style="min-width:200px;" />
-          <select id="op-plan"><option value="pro">PRO ($99 Founding)</option><option value="enterprise">ENTERPRISE</option><option value="free">FREE</option></select>
+          <select id="op-plan">
+            <option value="founding">FOUNDING 100 (Unlimited Free)</option>
+            <option value="pro">PRO (Paid Tier 1)</option>
+            <option value="enterprise">ENTERPRISE (Paid Tier 2)</option>
+            <option value="free">FREE (10 Mac mini Cap)</option>
+          </select>
           <input type="text" id="op-cluster" placeholder="Optional MacHub rack (e.g. rack-01)" style="min-width:190px;" />
           <button type="button" id="btn-prov-op" class="btn btn-green">Provision & Email Key</button>
         </div>
@@ -1216,13 +1653,14 @@ export function renderAdminConsolePage(): string {
     function render() {
       var d = st.data || {};
       var tens = d.tenants || [], wls = d.waitlist || [], fbs = d.feedback || [];
-      var proCnt = 0, openFb = 0;
-      for (var i = 0; i < tens.length; i++) if (tens[i].plan !== "free") proCnt++;
+      var fd = d.founding || { claimed: 0, cap: 100 };
+      var paidCnt = 0, openFb = 0;
+      for (var i = 0; i < tens.length; i++) if (tens[i].plan === "pro" || tens[i].plan === "enterprise") paidCnt++;
       for (var j = 0; j < fbs.length; j++) if (fbs[j].status === "open") openFb++;
 
+      document.getElementById("ad-founding").textContent = fd.claimed + " / " + fd.cap;
+      document.getElementById("ad-paid").textContent = String(paidCnt);
       document.getElementById("ad-tenants").textContent = String(tens.length);
-      document.getElementById("ad-pro").textContent = String(proCnt);
-      document.getElementById("ad-wl").textContent = String(wls.length);
       document.getElementById("ad-fb").textContent = String(openFb);
 
       var fbHtml = fbs.length ? "" : '<div style="color:var(--muted);font-size:13px;">No feedback tickets yet.</div>';
@@ -1233,18 +1671,22 @@ export function renderAdminConsolePage(): string {
           + '<span class="badge ' + (f.status === "open" ? "badge-warn" : "badge-ok") + '">' + esc(f.status) + '</span></div>'
           + '<div class="row-meta">Contact: ' + esc(f.contact || "Anonymous") + ' · Lang: ' + esc(f.lang) + '</div>'
           + '<pre>' + esc(f.message) + '</pre>'
-          + '<div class="row-actions"><button type="button" class="btn btn-secondary btn-sm" data-act="fb-status" data-id="' + esc(f.id) + '" data-next="' + next + '">' + (next === "resolved" ? "Mark Resolved" : "Reopen") + '</button></div></div>';
+          + '<div class="row-actions"><button type="button" class="btn btn-secondary btn-sm" data-act="fb-status" data-id="' + esc(f.id) + '" data-next="' + next + '">' + (next === "resolved" ? "Mark Resolved" : "Reopen") + '</button><button type="button" class="btn btn-primary btn-sm" data-act="fb-ai" data-idx="' + k + '">AI Triage & Draft Reply</button></div><pre id="fb-ai-' + k + '" class="hidden"></pre></div>';
       }
       document.getElementById("fb-list").innerHTML = fbHtml;
 
       var tHtml = tens.length ? "" : '<div style="color:var(--muted);font-size:13px;">No tenants yet.</div>';
       for (var m = 0; m < tens.length; m++) {
         var t = tens[m];
+        var pOpts = ["founding", "free", "pro", "enterprise"].map(function (pl) {
+          return '<option value="' + pl + '"' + (t.plan === pl ? " selected" : "") + '>' + pl.toUpperCase() + '</option>';
+        }).join("");
         tHtml += '<div class="row-card"><div class="row-top"><div><strong>' + esc(t.name) + '</strong> <code>' + esc(t.id) + '</code></div>'
           + '<span class="badge ' + (t.plan === "free" ? "" : "badge-ok") + '">' + esc(t.plan) + '</span></div>'
-          + '<div class="row-meta">' + esc(t.email) + ' · Keys: ' + esc(t.license_count) + ' · Agents: ' + esc(t.agent_count) + ' · Racks: ' + esc(t.cluster_count) + '</div>'
+          + '<div class="row-meta">' + esc(t.email) + ' · Keys: ' + esc(t.license_count) + ' · Agents: ' + esc(t.agent_count) + ' · Nodes: ' + esc(t.node_count || 0) + '</div>'
           + '<div class="row-actions">'
-          + '<button type="button" class="btn btn-secondary btn-sm" data-act="set-plan" data-id="' + esc(t.id) + '" data-plan="' + (t.plan === "pro" ? "free" : "pro") + '">' + (t.plan === "pro" ? "Set Free" : "Upgrade Pro") + '</button>'
+          + '<select data-plan-for="' + esc(t.id) + '" style="padding:4px 8px;font-size:12px;">' + pOpts + '</select>'
+          + '<button type="button" class="btn btn-secondary btn-sm" data-act="save-plan" data-id="' + esc(t.id) + '">Save Plan</button>'
           + '<button type="button" class="btn btn-amber btn-sm" data-act="rotate-key" data-id="' + esc(t.id) + '">Rotate Key</button>'
           + '</div></div>';
       }
@@ -1285,7 +1727,7 @@ export function renderAdminConsolePage(): string {
       });
       if (!r.ok) return toast("Error: " + (r.data.error || r.status));
       st.lastKey = r.data.api_key;
-      document.getElementById("op-reveal-text").textContent = "Tenant: " + r.data.tenant_id + " | API Key: " + r.data.api_key + " | Welcome Email Sent: " + Boolean(r.data.email_sent);
+      document.getElementById("op-reveal-text").textContent = "Tenant: " + r.data.tenant_id + " (" + r.data.plan + ") | API Key: " + r.data.api_key + " | Emailed: " + Boolean(r.data.email_sent);
       document.getElementById("op-reveal").classList.remove("hidden");
       document.getElementById("op-name").value = "";
       document.getElementById("op-email").value = "";
@@ -1300,9 +1742,21 @@ export function renderAdminConsolePage(): string {
       if (act === "fb-status") {
         var r = await api("/v1/prod/admin/feedback/" + encodeURIComponent(btn.getAttribute("data-id")) + "/status", "POST", { status: btn.getAttribute("data-next") });
         if (r.ok) { toast("Ticket updated"); refresh(); }
-      } else if (act === "set-plan") {
-        var r2 = await api("/v1/prod/admin/tenants/" + encodeURIComponent(btn.getAttribute("data-id")) + "/plan", "POST", { plan: btn.getAttribute("data-plan") });
-        if (r2.ok) { toast("Plan updated"); refresh(); }
+      } else if (act === "fb-ai") {
+        var idx = Number(btn.getAttribute("data-idx"));
+        var f = (st.data && st.data.feedback && st.data.feedback[idx]) || null;
+        if (!f) return;
+        var out = document.getElementById("fb-ai-" + idx);
+        out.classList.remove("hidden");
+        out.textContent = "Gemini AI analyzing ticket...";
+        var rAi = await api("/v1/ai/triage", "POST", { site_host: f.site_host, page_path: f.page_path, category: f.category, message: f.message, lang: f.lang });
+        out.textContent = rAi.ok ? rAi.data.analysis : ("AI Error: " + (rAi.data.error || rAi.status));
+      } else if (act === "save-plan") {
+        var tid = btn.getAttribute("data-id");
+        var sel = document.querySelector('select[data-plan-for="' + tid + '"]');
+        var plan = sel ? sel.value : "pro";
+        var r2 = await api("/v1/prod/admin/tenants/" + encodeURIComponent(tid) + "/plan", "POST", { plan: plan });
+        if (r2.ok) { toast("Plan updated to " + plan.toUpperCase()); refresh(); }
       } else if (act === "rotate-key") {
         if (!confirm("Rotate API key for this tenant? Old key will stop working immediately.")) return;
         var r3 = await api("/v1/prod/admin/tenants/" + encodeURIComponent(btn.getAttribute("data-id")) + "/rotate-key", "POST", { send_email: true });

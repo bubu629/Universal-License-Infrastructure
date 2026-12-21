@@ -1,3 +1,4 @@
+import { getPlanLimits, isLimitExceeded, isPlaygroundTenant, normalizePlan, STRIPE_ENTERPRISE_URL, STRIPE_PRO_URL } from "./plans";
 import { Hono } from "hono";
 
 type MacHubBindings = {
@@ -299,40 +300,6 @@ machubRoutes.post("/clusters", requireTenantAuth, async (c) => {
   const name = (body.name || "").trim();
   if (!name) return c.json({ ok: false, error: "name is required" }, 400);
 
-  const id = `cls_${crypto.randomUUID().slice(0, 8)}`;
-  await c.env.DB.prepare(
-    `INSERT INTO machub_clusters (id, tenant_id, name, region, status) VALUES (?, ?, ?, ?, 'pending_control')`
-  ).bind(id, tenant.id, name, (body.region || "ca-east-sudbury").trim()).run();
-
-  return c.json({ ok: true, cluster_id: id, status: "pending_control", requires_control_mac_mini: true });
-});
-
-// 3. 注册 Mac mini 节点（worker 强校验已存在 control 主机）
-machubRoutes.post("/nodes/register", requireTenantAuth, async (c) => {
-  const tenant = c.get("tenant");
-  const body = await c.req.json<{
-    cluster_id?: string;
-    role?: "control" | "worker";
-    hostname?: string;
-    serial_number?: string;
-    chip_model?: string;
-    ram_gb?: number;
-    storage_gb?: number;
-    tailscale_ip?: string;
-  }>().catch(() => ({} as any));
-
-  const clusterId = (body.cluster_id || "").trim();
-  const role = body.role === "control" ? "control" : "worker";
-  const hostname = (body.hostname || "").trim();
-  if (!clusterId || !hostname) {
-    return c.json({ ok: false, error: "cluster_id and hostname are required" }, 400);
-  }
-
-  const cluster = await c.env.DB.prepare(
-    `SELECT * FROM machub_clusters WHERE id = ? AND tenant_id = ?`
-  ).bind(clusterId, tenant.id).first<any>();
-  if (!cluster) return c.json({ ok: false, error: "CLUSTER_NOT_FOUND" }, 404);
-
   if (role === "worker") {
     const ctrl = await c.env.DB.prepare(
       `SELECT id FROM machub_nodes WHERE cluster_id = ? AND role = 'control' LIMIT 1`
@@ -527,6 +494,22 @@ machubRoutes.get("/clusters/:id/fleet", requireTenantAuth, async (c) => {
     `SELECT * FROM machub_clusters WHERE id = ? AND tenant_id = ?`
   ).bind(clusterId, tenant.id).first<any>();
   if (!cluster) return c.json({ ok: false, error: "CLUSTER_NOT_FOUND" }, 404);
+
+  if (!isPlaygroundTenant(tenant.id)) {
+    const planKey = normalizePlan(tenant.plan);
+    const limit = getPlanLimits(planKey).machub_nodes;
+    const nCnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM machub_nodes WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>();
+    if (isLimitExceeded(nCnt?.cnt || 0, limit)) {
+      return c.json({
+        ok: false,
+        error: "PLAN_NODE_LIMIT",
+        plan: planKey,
+        limit,
+        message: `Your ${planKey.toUpperCase()} plan allows up to ${limit} Mac mini nodes. Upgrade to expand capacity.`,
+        upgrade_url: planKey === "pro" ? STRIPE_ENTERPRISE_URL : STRIPE_PRO_URL,
+      }, 402);
+    }
+  }
 
   const [nodes, leases, commands] = await Promise.all([
     c.env.DB.prepare(
@@ -938,47 +921,50 @@ export function renderMacHubPage(): string {
     </section>
 
     <section id="pricing">
-      <div class="sec-eyebrow">TRANSPARENT OPERATOR PRICING</div>
-      <h2 class="sec-title">Flat Control Plane Pricing — 0% Cut on Your Leases</h2>
-      <p class="sec-sub">Keep 100% of what you charge Mac mini renters on <code>machub.co</code> or Stripe.</p>
+      <div class="sec-eyebrow">FOUNDING 100 & TWO PAID TIERS</div>
+      <h2 class="sec-title">First 100 Customers Unlimited Free — 0% Cut on Leases</h2>
+      <p class="sec-sub">First 100 Founding customers enjoy unlimited free trial across Keys, Agents & MacHub. After 100 seats fill, free accounts include up to 10 Mac minis, followed by PRO & Enterprise paid tiers.</p>
       <div class="grid-3">
-        <div class="price-card">
-          <div style="font-size:13px;color:var(--muted);font-weight:700;">STARTER RACK</div>
-          <div class="price-num">$0<span style="font-size:15px;font-weight:500;color:var(--muted);"> / mo</span></div>
-          <p style="margin:0;color:var(--muted);font-size:13.5px;">Validate your first home or office Mac mini rack.</p>
-          <ul class="price-list">
-            <li>✓ 1 Control Host Mac mini + up to 5 Workers</li>
-            <li>✓ 412 / 423 Control Host guardrails</li>
-            <li>✓ macOS launchd heartbeat & command agent</li>
-            <li>✓ Full REST API & D1 audit log</li>
-          </ul>
-          <a href="#onboarding" class="btn btn-secondary">Request Free Key</a>
-        </div>
-
         <div class="price-card featured">
-          <div style="font-size:13px;color:#93c5fd;font-weight:700;">FOUNDING OPERATOR BUNDLE</div>
-          <div class="price-num">$99<span style="font-size:15px;font-weight:500;color:var(--muted);"> / 2 yrs</span></div>
-          <p style="margin:0;color:#cbd5e1;font-size:13.5px;">One-time launch pass across MacHub, Keys & Agents.</p>
+          <div style="font-size:13px;color:#34d399;font-weight:700;">FOUNDING 100 (FIRST 100)</div>
+          <div class="price-num">$0<span style="font-size:15px;font-weight:500;color:var(--muted);"> / unlimited trial</span></div>
+          <p style="margin:0;color:#cbd5e1;font-size:13.5px;">Unlimited access for the first 100 customers. After 100 seats fill, free tier covers up to 10 Mac minis.</p>
           <ul class="price-list">
-            <li>✓ Unlimited clusters & up to 100 Mac mini nodes</li>
-            <li>✓ Automated Stripe webhook → Lease provisioning</li>
-            <li>✓ Remote VNC rotation & wipe command hooks</li>
-            <li>✓ Includes keys.aiptv.io & agents.aiptv.io Pro</li>
+            <li>✓ Unlimited Mac mini nodes & rack clusters</li>
+            <li>✓ Unlimited Keys licenses & AI Agent wallets</li>
+            <li>✓ Full 412 / 423 Control Host guardrails</li>
+            <li>✓ No credit card required to start</li>
           </ul>
-          <a href="${STRIPE_FOUNDING_URL}" target="_blank" rel="noopener" class="btn btn-primary">Lock Founding $99 →</a>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;">
+            <a href="/console#trial" class="btn btn-green" style="flex:1;">Claim Free Spot →</a>
+            <a href="https://buy.stripe.com/5kQ28r8U10vSdyy2qFdwc0G" target="_blank" rel="noopener" class="btn btn-secondary">Founding Pass</a>
+          </div>
         </div>
 
         <div class="price-card">
-          <div style="font-size:13px;color:var(--muted);font-weight:700;">COLOCATION / MULTI-RACK</div>
-          <div class="price-num">$49<span style="font-size:15px;font-weight:500;color:var(--muted);"> / mo</span></div>
-          <p style="margin:0;color:var(--muted);font-size:13.5px;">For regional bare-metal Mac clouds and CI farms.</p>
+          <div style="font-size:13px;color:#93c5fd;font-weight:700;">PRO TIER (PAID LEVEL 1)</div>
+          <div class="price-num">PRO<span style="font-size:15px;font-weight:500;color:var(--muted);"> / Paid Tier 1</span></div>
+          <p style="margin:0;color:var(--muted);font-size:13.5px;">For growing Mac mini rental studios and indie SaaS teams.</p>
           <ul class="price-list">
-            <li>✓ Multi-region racks with dedicated Control Hosts</li>
-            <li>✓ Telegram / Webhook offline alerts (<60s)</li>
-            <li>✓ Custom MDM / Tart / macOS VM wipe scripts</li>
+            <li>✓ Up to 5 rack clusters & 30 Mac mini nodes</li>
+            <li>✓ Up to 10 products & 2,000 Keys licenses</li>
+            <li>✓ Up to 50 AI Agent wallets on agents.aiptv.io</li>
+            <li>✓ Automated Stripe webhook → Lease & Key delivery</li>
+          </ul>
+          <a href="https://buy.stripe.com/9B69ATeela6s522ghvdwc0H" target="_blank" rel="noopener" class="btn btn-primary">Upgrade Pro →</a>
+        </div>
+
+        <div class="price-card">
+          <div style="font-size:13px;color:#fcd34d;font-weight:700;">ENTERPRISE TIER (PAID LEVEL 2)</div>
+          <div class="price-num">ENT<span style="font-size:15px;font-weight:500;color:var(--muted);"> / Paid Tier 2</span></div>
+          <p style="margin:0;color:var(--muted);font-size:13.5px;">For colocation Mac clouds, multi-rack fleets & high-volume APIs.</p>
+          <ul class="price-list">
+            <li>✓ Unlimited rack clusters & unlimited Mac mini nodes</li>
+            <li>✓ Unlimited Keys licenses & unlimited AI Agents</li>
+            <li>✓ Custom MDM / Tart VM wipe hooks & Telegram alerts</li>
             <li>✓ Priority engineering onboarding</li>
           </ul>
-          <a href="#onboarding" class="btn btn-secondary">Talk to Engineering</a>
+          <a href="https://buy.stripe.com/eVq00j0nv0vS3XYfdrdwc0I" target="_blank" rel="noopener" class="btn btn-secondary">Go Enterprise →</a>
         </div>
       </div>
     </section>

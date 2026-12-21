@@ -100,11 +100,26 @@ export function renderMacHubConsolePage(): string {
         <button type="button" class="btn btn-secondary btn-sm" onclick="loginSandbox()">Preview with Sandbox Key</button>
       </div>
       <div id="auth-err" style="color:#f87171;font-size:13px;margin-top:12px;min-height:18px;"></div>
+      <div style="border-top:1px solid var(--border);margin-top:18px;padding-top:16px;" id="trial">
+        <div id="founding-title" style="font-size:12.5px;font-weight:700;color:#34d399;margin-bottom:6px;">FOUNDING 100 — UNLIMITED FREE TRIAL (NO CREDIT CARD)</div>
+        <p id="founding-sub" style="margin:0 0 10px;font-size:12.5px;color:var(--muted);">First 100 customers unlock unlimited Mac mini nodes, Keys & Agents free. After 100 seats fill, free accounts include up to 10 Mac mini nodes.</p>
+        <div class="form-row">
+          <input type="text" id="tr-name" placeholder="Your name / studio" style="flex:1;min-width:140px;" />
+          <input type="email" id="tr-email" placeholder="operator@company.com" style="flex:1;min-width:170px;" />
+          <button type="button" id="btn-trial" class="btn btn-green" onclick="startFreeTrial()">Claim Free Trial</button>
+        </div>
+        <div id="tr-msg" style="font-size:12.5px;margin-top:8px;min-height:18px;"></div>
+      </div>
     </div>
 
     <div id="app-view" class="hidden">
-      <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">Rack Clusters</div><div class="kpi-val" id="kpi-clusters">0</div></div>
+      <div id="mh-quota-bar" class="banner banner-ok hidden" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <span id="mh-quota-text"></span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a id="mh-up-pro" href="https://buy.stripe.com/9B69ATeela6s522ghvdwc0H" target="_blank" rel="noopener" class="btn btn-primary btn-sm hidden">Upgrade Pro →</a>
+          <a id="mh-up-ent" href="https://buy.stripe.com/eVq00j0nv0vS3XYfdrdwc0I" target="_blank" rel="noopener" class="btn btn-amber btn-sm hidden">Upgrade Enterprise →</a>
+        </div>
+      </div>
         <div class="kpi"><div class="kpi-label">Control Hosts Online</div><div class="kpi-val" id="kpi-ctrl" style="color:#34d399;">0</div></div>
         <div class="kpi"><div class="kpi-label">Worker Mac minis</div><div class="kpi-val" id="kpi-workers">0</div></div>
         <div class="kpi"><div class="kpi-label">Active / Provisioning Leases</div><div class="kpi-val" id="kpi-leases" style="color:#60a5fa;">0</div></div>
@@ -187,6 +202,18 @@ export function renderMacHubConsolePage(): string {
 
   <script>
     var NL = String.fromCharCode(10);
+    function getSsoKey() {
+      var m = document.cookie.match(/(?:^|; )aiptv_sso_key=([^;]*)/);
+      return m ? decodeURIComponent(m[1]) : "";
+    }
+    function setSsoKey(k) {
+      var dom = (location.hostname || "").endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
+      document.cookie = "aiptv_sso_key=" + encodeURIComponent(k) + "; path=/" + dom + "; max-age=2592000; SameSite=Lax; Secure";
+    }
+    function clearSsoKey() {
+      var dom = (location.hostname || "").endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
+      document.cookie = "aiptv_sso_key=; path=/" + dom + "; max-age=0; SameSite=Lax; Secure";
+    }
     var KEY_STORE = "machub_console_api_key";
     var state = { apiKey: "", tenant: null, clusters: [], selectedClusterId: "", fleet: null, timer: null };
 
@@ -260,7 +287,7 @@ export function renderMacHubConsolePage(): string {
         document.getElementById("auth-err").textContent = "Authentication failed (" + me.status + "): " + (me.data.error || "Invalid API key");
         return;
       }
-      localStorage.setItem(KEY_STORE, state.apiKey);
+      localStorage.setItem(KEY_STORE, state.apiKey); setSsoKey(state.apiKey);
       state.tenant = me.data.tenant;
       document.getElementById("auth-view").classList.add("hidden");
       document.getElementById("app-view").classList.remove("hidden");
@@ -287,7 +314,7 @@ export function renderMacHubConsolePage(): string {
     }
 
     function signOut() {
-      localStorage.removeItem(KEY_STORE);
+      localStorage.removeItem(KEY_STORE); clearSsoKey();
       clearInterval(state.timer);
       state = { apiKey: "", tenant: null, clusters: [], selectedClusterId: "", fleet: null, timer: null };
       document.getElementById("key-input").value = "";
@@ -618,7 +645,75 @@ export function renderMacHubConsolePage(): string {
       copyText(lines.join(NL), "Customer handoff credentials copied");
     }
 
-    var saved = localStorage.getItem(KEY_STORE);
+    async function loadFoundingBadge() {
+      try {
+        var r = await fetch("/v1/prod/founding/status");
+        var d = await r.json();
+        if (!d.ok) return;
+        if (d.open) {
+          document.getElementById("founding-title").textContent = "FOUNDING 100 — UNLIMITED FREE TRIAL (" + d.remaining + " / " + d.cap + " SPOTS LEFT)";
+        } else {
+          document.getElementById("founding-title").textContent = "FREE LIMITED TRIAL — UP TO 10 MAC MINIS FREE";
+          document.getElementById("founding-sub").textContent = "All 100 Founding unlimited spots claimed. Start free with up to 10 Mac mini nodes, then upgrade to Pro (30 nodes) or Enterprise (Unlimited).";
+        }
+      } catch (e) {}
+    }
+
+    async function refreshQuotaBar() {
+      var u = await api("/v1/prod/usage", "GET");
+      if (!u.ok) return;
+      var bar = document.getElementById("mh-quota-bar");
+      var txt = document.getElementById("mh-quota-text");
+      var btnPro = document.getElementById("mh-up-pro");
+      var btnEnt = document.getElementById("mh-up-ent");
+      var d = u.data;
+      if (d.is_unlimited) {
+        txt.textContent = d.plan_label + " — Unlimited Mac mini Nodes & Clusters";
+        btnPro.classList.add("hidden");
+        btnEnt.classList.add("hidden");
+      } else {
+        txt.textContent = d.plan_label + " — Mac mini Nodes: " + d.usage.machub_nodes + " / " + d.limits.machub_nodes + " · Clusters: " + d.usage.machub_clusters + " / " + d.limits.machub_clusters;
+        if (d.plan === "free") {
+          btnPro.classList.remove("hidden");
+          btnEnt.classList.remove("hidden");
+        } else {
+          btnPro.classList.add("hidden");
+          btnEnt.classList.remove("hidden");
+        }
+      }
+      bar.classList.remove("hidden");
+    }
+
+    var _origLoadAll = loadAll;
+    loadAll = async function (silent) {
+      await _origLoadAll(silent);
+      await refreshQuotaBar();
+    };
+
+    async function startFreeTrial() {
+      var name = document.getElementById("tr-name").value.trim();
+      var email = document.getElementById("tr-email").value.trim();
+      var msg = document.getElementById("tr-msg");
+      if (!name || !email) { msg.style.color = "#f87171"; msg.textContent = "Name and email required."; return; }
+      msg.style.color = "#93c5fd"; msg.textContent = "Creating your MacHub account...";
+      var res = await fetch("/v1/prod/trial/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, email: email })
+      });
+      var d = await res.json().catch(function () { return {}; });
+      if (!res.ok) { msg.style.color = "#f87171"; msg.textContent = d.message || d.error || "Signup failed"; return; }
+      document.getElementById("key-input").value = d.api_key;
+      state.selectedClusterId = d.cluster_id || "";
+      await connect(d.api_key);
+      var prefix = d.founding_seat ? ("FOUNDING #" + d.founding_seat + "/100 UNLIMITED API KEY (shown once, also emailed): ") : "FREE TRIAL API KEY (shown once, also emailed): ";
+      document.getElementById("token-cmd").textContent = prefix + d.api_key;
+      document.getElementById("token-reveal").classList.remove("hidden");
+      showToast(d.founding_seat ? ("Claimed Founding Seat #" + d.founding_seat + "!") : "Free Trial ready (up to 10 Mac minis)!");
+    }
+
+    loadFoundingBadge();
+    var saved = getSsoKey() || localStorage.getItem(KEY_STORE);
     if (saved) {
       document.getElementById("key-input").value = saved;
       connect(saved);

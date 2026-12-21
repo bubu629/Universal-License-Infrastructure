@@ -191,6 +191,7 @@ const WIDGET_DATA = {
   },
   ui: {
     en: {
+      dockAi: "AI Copilot",
       dockGuide: "Guide & Nav",
       dockFeedback: "Feedback",
       close: "Close",
@@ -212,6 +213,11 @@ const WIDGET_DATA = {
       fbOkPrefix: "Received! Ticket ID: ",
       fbErrMin: "Please enter at least 4 characters.",
       fbErrNet: "Network error. Please try again.",
+      aiTitle: "AIPTV.io Gemini AI Copilot",
+      aiSub: "Ask anything about Keys, Agents, MacHub Control Host setup, or pricing.",
+      aiPh: "e.g. How do I bind my Control Host Mac mini?",
+      aiSend: "Ask Gemini",
+      aiThinking: "Gemini is thinking...",
       cats: [
         ["bug", "Bug / Error"],
         ["onboarding", "Setup / Onboarding Help"],
@@ -221,6 +227,7 @@ const WIDGET_DATA = {
       ],
     },
     zh: {
+      dockAi: "AI 助手",
       dockGuide: "使用导航",
       dockFeedback: "问题反馈",
       close: "关闭",
@@ -242,6 +249,11 @@ const WIDGET_DATA = {
       fbOkPrefix: "已收到您的反馈！工单编号：",
       fbErrMin: "请至少输入 4 个字符。",
       fbErrNet: "网络异常，请稍后重试。",
+      aiTitle: "AIPTV.io Gemini 智能助手",
+      aiSub: "可直接询问授权集成、智能体限额、MacHub 控制主机部署或套餐问题。",
+      aiPh: "例如：如何把 Mac mini 绑定为控制主机并跑起心跳？",
+      aiSend: "发送提问",
+      aiThinking: "Gemini 正在思考...",
       cats: [
         ["bug", "故障 / Bug 反馈"],
         ["onboarding", "接入 / 部署协助"],
@@ -321,7 +333,7 @@ const WIDGET_JS = `
 
   var dock = document.createElement("div");
   dock.id = "apw-dock";
-  dock.innerHTML = '<button type="button" id="apw-btn-guide" class="apw-dock-btn"></button><button type="button" id="apw-btn-fb" class="apw-dock-btn apw-primary"></button>';
+  dock.innerHTML = '<button type="button" id="apw-btn-ai" class="apw-dock-btn" style="border-color:rgba(16,185,129,0.55);color:#6ee7b7;"></button><button type="button" id="apw-btn-guide" class="apw-dock-btn"></button><button type="button" id="apw-btn-fb" class="apw-dock-btn apw-primary"></button>';
   root.appendChild(dock);
 
   var guideBg = document.createElement("div");
@@ -335,10 +347,16 @@ const WIDGET_JS = `
   fbBg.className = "apw-backdrop";
   fbBg.innerHTML = '<div class="apw-modal" id="apw-fb-modal"></div>';
   root.appendChild(fbBg);
+  var aiBg = document.createElement("div");
+  aiBg.id = "apw-ai-bg";
+  aiBg.className = "apw-backdrop";
+  aiBg.innerHTML = '<div class="apw-modal" id="apw-ai-modal"></div>';
+  root.appendChild(aiBg);
 
   function closeAll() {
     guideBg.classList.remove("apw-open");
     fbBg.classList.remove("apw-open");
+    aiBg.classList.remove("apw-open");
   }
 
   function renderGuideModal(lang) {
@@ -464,8 +482,57 @@ const WIDGET_JS = `
     };
   }
 
+
+  function renderAiModal(lang) {
+    var t = DATA.ui[lang] || DATA.ui.en;
+    var modal = document.getElementById("apw-ai-modal");
+    modal.innerHTML = '<div class="apw-head"><h3>' + escHtml(t.aiTitle) + '</h3>'
+      + '<div style="display:flex;gap:8px;align-items:center;">'
+      + '<button type="button" class="apw-close" id="apw-a-lang">' + (lang === "zh" ? "EN" : "中文") + '</button>'
+      + '<button type="button" class="apw-close" id="apw-a-close">' + escHtml(t.close) + '</button>'
+      + '</div></div>'
+      + '<p style="margin:0 0 12px;font-size:13px;color:#94a3b8;">' + escHtml(t.aiSub) + '</p>'
+      + '<div id="apw-ai-out" style="background:#070b14;border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:12px;min-height:110px;max-height:320px;overflow-y:auto;font-size:13px;color:#e2e8f0;white-space:pre-wrap;margin-bottom:12px;">' + escHtml(t.aiSub) + '</div>'
+      + '<form id="apw-ai-form" style="display:flex;gap:8px;">'
+      + '<input id="apw-ai-in" type="text" required placeholder="' + escHtml(t.aiPh) + '" style="flex:1;background:#070b14;border:1px solid rgba(148,163,184,0.28);border-radius:9px;color:#f8fafc;padding:9px 12px;font-size:13px;" />'
+      + '<button type="submit" id="apw-ai-send" class="apw-submit" style="width:auto;padding:9px 16px;">' + escHtml(t.aiSend) + '</button>'
+      + '</form>';
+    document.getElementById("apw-a-close").onclick = closeAll;
+    document.getElementById("apw-a-lang").onclick = function () {
+      var next = getLang() === "zh" ? "en" : "zh";
+      if (typeof window.__AIPTV_SET_LANG__ === "function") window.__AIPTV_SET_LANG__(next);
+    };
+    document.getElementById("apw-ai-form").onsubmit = async function (e) {
+      e.preventDefault();
+      var curLang = getLang();
+      var ui = DATA.ui[curLang] || DATA.ui.en;
+      var inp = document.getElementById("apw-ai-in");
+      var out = document.getElementById("apw-ai-out");
+      var btn = document.getElementById("apw-ai-send");
+      var q = (inp.value || "").trim();
+      if (!q) return;
+      btn.disabled = true;
+      out.textContent = ui.aiThinking;
+      try {
+        var r = await fetch("/v1/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: q, page_host: location.hostname || "aiptv.io", page_path: location.pathname || "/", lang: curLang })
+        });
+        var d = await r.json().catch(function () { return {}; });
+        out.textContent = (r.ok && d.ok) ? d.reply : (d.message || d.error || ui.fbErrNet);
+        if (r.ok && d.ok) inp.value = "";
+      } catch (err) {
+        out.textContent = ui.fbErrNet;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+
   function renderDock(lang) {
     var t = DATA.ui[lang] || DATA.ui.en;
+    document.getElementById("apw-btn-ai").textContent = t.dockAi;
     document.getElementById("apw-btn-guide").textContent = t.dockGuide;
     document.getElementById("apw-btn-fb").textContent = t.dockFeedback;
   }
@@ -474,12 +541,15 @@ const WIDGET_JS = `
     renderDock(lang);
     if (guideBg.classList.contains("apw-open")) renderGuideModal(lang);
     if (fbBg.classList.contains("apw-open")) renderFbModal(lang);
+    if (aiBg.classList.contains("apw-open")) renderAiModal(lang);
   }
 
   function mount() {
     document.body.appendChild(root);
     renderDock(getLang());
 
+    document.getElementById("apw-btn-ai").onclick = function () { renderAiModal(getLang()); aiBg.classList.add("apw-open"); };
+    aiBg.onclick = function (e) { if (e.target === aiBg) closeAll(); };
     document.getElementById("apw-btn-guide").onclick = function () {
       renderGuideModal(getLang());
       guideBg.classList.add("apw-open");

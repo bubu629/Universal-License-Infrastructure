@@ -8,6 +8,7 @@ import { machubRoutes, renderMacHubPage } from "./machub";
 import { renderMacHubConsolePage } from "./machub_console";
 import { injectBilingualSupport } from "./i18n";
 import { feedbackRoutes } from "./feedback";
+import { geminiRoutes } from "./gemini";
 import { prodRoutes, handlePlatformStripeWebhook, renderKeysConsolePage, renderAgentsConsolePage, renderAdminConsolePage } from "./prod_suite";
 
 type Bindings = {
@@ -92,6 +93,7 @@ app.get("/", (c) => {
 app.route("/v1/agents", agentRoutes);
 app.route("/v1/machub", machubRoutes);
 app.route("/v1/feedback", feedbackRoutes);
+app.route("/v1/ai", geminiRoutes);
 app.get("/console", (c) => {
   const host = (c.req.header("host") || "").toLowerCase();
   if (host.startsWith("keys.")) return c.html(renderKeysConsolePage());

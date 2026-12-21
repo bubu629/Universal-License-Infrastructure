@@ -1,3 +1,4 @@
+import { getPlanLimits, isLimitExceeded, isPlaygroundTenant, normalizePlan, STRIPE_ENTERPRISE_URL, STRIPE_PRO_URL } from "./plans";
 import { Hono } from "hono";
 
 type AgentBindings = {
@@ -126,6 +127,22 @@ agentRoutes.post("/playground/revoke", async (c) => {
 // 1. 签发 AI Agent 身份凭证与消费护栏（商户调用）
 agentRoutes.post("/credentials", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
+  if (!isPlaygroundTenant(tenant.id)) {
+    const _tPlanRow = await c.env.DB.prepare(`SELECT plan FROM tenants WHERE id = ?`).bind(tenant.id).first<{ plan: string }>();
+    const _planKey = normalizePlan(_tPlanRow?.plan);
+    const _limit = getPlanLimits(_planKey).agents_credentials;
+    const _aCnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM agent_credentials WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>();
+    if (isLimitExceeded(_aCnt?.cnt || 0, _limit)) {
+      return c.json({
+        ok: false,
+        error: "PLAN_AGENT_LIMIT",
+        plan: _planKey,
+        limit: _limit,
+        message: `Your ${_planKey.toUpperCase()} plan allows up to ${_limit} AI Agent credentials. Upgrade to expand capacity.`,
+        upgrade_url: _planKey === "pro" ? STRIPE_ENTERPRISE_URL : STRIPE_PRO_URL,
+      }, 402);
+    }
+  }
   const body = await c.req.json<{
     agent_name?: string;
     allowed_scopes?: string[];
