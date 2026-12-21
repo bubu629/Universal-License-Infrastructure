@@ -6,6 +6,7 @@ import { renderHubPage } from "./hub";
 import { agentRoutes, renderAgentLandingPage } from "./agents";
 import { machubRoutes, renderMacHubPage } from "./machub";
 import { renderMacHubConsolePage } from "./machub_console";
+import { injectBilingualSupport } from "./i18n";
 
 type Bindings = {
   DB: D1Database;
@@ -64,6 +65,19 @@ async function requireTenantAuth(c: any, next: any) {
   c.set("tenant", tenant);
   await next();
 }
+
+app.use("*", async (c, next) => {
+  await next();
+  if (c.req.method === "GET" && c.res.status === 200) {
+    const ct = c.res.headers.get("content-type") || "";
+    if (ct.includes("text/html")) {
+      const html = await c.res.text();
+      const headers = new Headers(c.res.headers);
+      headers.delete("content-length");
+      c.res = new Response(injectBilingualSupport(html), { status: 200, headers });
+    }
+  }
+});
 
 app.get("/", (c) => {
   const host = (c.req.header("host") || "").toLowerCase();

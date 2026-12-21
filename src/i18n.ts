@@ -1,0 +1,470 @@
+const DICT: Record<string, string> = {
+  // === 全站通用导航与按钮 ===
+  "Products": "产品矩阵",
+  "Infrastructure": "基础设施",
+  "Licensing API": "授权 API",
+  "Hub": "总览",
+  "Live Sandbox": "在线沙盒",
+  "Live Rack": "在线机柜",
+  "Architecture": "系统架构",
+  "Migration": "平滑迁移",
+  "Compare": "方案对比",
+  "Pricing": "价格方案",
+  "Agent Commerce": "智能体商业",
+  "Free Sandbox": "免费沙盒",
+  "Founding $99": "创始版 $99",
+  "Founding Deal ($99)": "创始特惠 ($99)",
+  "Operator Console": "运营控制台",
+  "Operator Key": "申请密钥",
+  "Landing": "产品官网",
+  "Refresh": "刷新",
+  "Sign Out": "退出登录",
+  "Launch keys.aiptv.io →": "进入 keys.aiptv.io →",
+  "Open keys.aiptv.io →": "打开 keys.aiptv.io →",
+  "Open agents.aiptv.io →": "打开 agents.aiptv.io →",
+  "Open machub.aiptv.io →": "打开 machub.aiptv.io →",
+  "Request Beta Access": "申请内测资格",
+  "Notify Me": "订阅通知",
+  "Get Sandbox Key": "获取沙盒密钥",
+  "Request Operator Key": "申请运营方密钥",
+  "Request Free Key": "申请免费密钥",
+  "Lock Founding $99 →": "锁定创始版 $99 →",
+  "Talk to Engineering": "联系工程团队",
+  "Submitting...": "提交中...",
+
+  // === aiptv.io 总官网产品矩阵与表单 ===
+  "NEXT RELEASE": "即将发布",
+  "Next Release": "即将发布",
+  "LIVE SANDBOX": "在线沙盒",
+  "PRIVATE BETA": "定向内测",
+  "Private Beta": "定向内测",
+  "IN DEVELOPMENT": "研发中",
+  "In Development": "研发中",
+  "LIVE": "已上线",
+  "Live": "已上线",
+  "Agent Commerce Infrastructure": "AI 智能体商业基础设施",
+  "agents.aiptv.io · Live Preview": "agents.aiptv.io · 在线预览",
+  "Identity, authorization, spending limits, and real-time usage metering for autonomous AI Agents calling paid APIs — built to bridge Stripe, Coinbase, and x402 payment protocols without vendor lock-in.": "为调用付费 API 的自主 AI 智能体提供身份认证、权限控制、消费限额与实时计量——无缝打通 Stripe、Coinbase 与 x402 支付协议，告别厂商锁定。",
+  "Agent Identity": "智能体身份",
+  "Spending Guardrails": "消费护栏",
+  "Usage Metering": "用量计量",
+  "MacHub Fleet Control": "MacHub 机群控制面",
+  "machub.aiptv.io · Multi-Mac mini Orchestration": "machub.aiptv.io · 多台 Mac mini 编排",
+  "Edge control plane for Mac mini rental & hosting providers like machub.co — enforces a dedicated Control Host Mac mini to orchestrate worker fleets, lease provisioning, heartbeats, and recovery.": "面向 machub.co 等 Mac mini 租赁与托管服务商的边缘控制面——强制绑定一台专属控制主机 Mac mini，统一编排工作节点、租约开通、心跳巡检与自动恢复。",
+  "Control Host Guard": "控制主机准入锁",
+  "Lease Provisioning": "租约自动开通",
+  "Zero Inbound Ports": "零入站端口暴露",
+  "AI Search Visibility (GEO)": "AI 搜索可见度（GEO）",
+  "geo.aiptv.io · Beta": "geo.aiptv.io · 内测版",
+  "Multi-model brand citation intelligence across ChatGPT, Gemini, and Perplexity. Measure whether AI assistants recommend your SaaS or export brand over competitors with repeatable query benchmarks.": "覆盖 ChatGPT、Gemini 与 Perplexity 的多模型品牌引用监测。通过可复现的查询基准，量化 AI 助手是否优先推荐您的 SaaS 或出海品牌。",
+  "Citation Audits": "引用审计",
+  "Competitor Share": "竞品占比",
+  "Cross-Border": "跨境出海",
+  "Vertical Document-to-JSON API": "垂直文档转 JSON API",
+  "data.aiptv.io · Roadmap": "data.aiptv.io · 路线图",
+  "Stay Connected": "保持联系",
+  "STAY CONNECTED": "保持联系",
+  "Get early access to new tools & APIs": "抢先体验新工具与边缘 API",
+  "Leave your email to receive sandbox credentials, beta invites, or discuss a custom integration.": "留下您的邮箱以获取沙盒凭据、内测邀请，或沟通定制化集成方案。",
+  "Universal License (keys.aiptv.io)": "通用软件授权（keys.aiptv.io）",
+  "Agent Commerce Infrastructure (agents.aiptv.io)": "AI 智能体商业基础设施（agents.aiptv.io）",
+  "MacHub Fleet Control (machub.aiptv.io)": "MacHub 机群控制面（machub.aiptv.io）",
+  "AI Search Visibility (GEO Beta)": "AI 搜索可见度（GEO 内测）",
+  "Vertical Document Data API": "垂直文档数据 API",
+  "All New Releases": "全部新产品发布",
+  "you@company.com": "您的企业邮箱",
+
+  // === keys.aiptv.io 常用模块 ===
+  "$99 Done-For-You Migration + 2-Yr Bundle →": "$99 协助迁移 + 两年旗舰包 →",
+  "Test Live Edge & Ed25519 Sandbox ↓": "体验边缘与 Ed25519 离线沙盒 ↓",
+  "Cloudflare Edge (<50ms global)": "Cloudflare 全球边缘（<50ms）",
+  "Local Browser Ed25519 Offline Verify": "浏览器本地 Ed25519 离线验签",
+  "Auto Email + R2 + Telegram Delivery": "自动邮件 + R2 + Telegram 交付",
+  "0% Revenue Cut": "0% 交易抽成",
+  "Live Edge License & Ed25519 Offline Playground": "在线边缘授权与 Ed25519 离线验签沙盒",
+  "(Real API Calls to keys.aiptv.io)": "（真实请求 keys.aiptv.io 线上接口）",
+  "Reset 2-Seat Sandbox Key": "重置 2 席位沙盒密钥",
+  "2. Activate Mac (Seat 1/2)": "2. 激活 Mac（席位 1/2）",
+  "3. Activate Win (Seat 2/2)": "3. 激活 Win（席位 2/2）",
+  "4. 3rd Device (403 Blocked)": "4. 第 3 台设备（403 拦截）",
+  "5. Verify Offline in Browser (Ed25519)": "5. 浏览器本地离线验签（Ed25519）",
+  "6. Deactivate Mac (Free Seat)": "6. 解绑 Mac（释放席位）",
+  "ZERO-DOWNTIME MIGRATION": "零停机平滑迁移",
+
+  // === machub.aiptv.io 官网与沙盒 ===
+  "Control Host Required · Built for Mac mini Rental & Hosting Operators": "需绑定控制主机 · 专为 Mac mini 租赁与托管服务商打造",
+  "Multi-Mac mini Fleet Orchestration for Rental Providers.": "面向租赁服务商的多台 Mac mini 机群编排平台。",
+  "Purpose-built for providers like": "专为类似",
+  ". Every cluster enforces": "的服务商打造。每个机群强制要求绑定",
+  "one dedicated Mac mini Control Host": "一台专属控制主机（Control Host）Mac mini",
+  "inside your rack or LAN to coordinate worker onboarding, lease provisioning, VNC/SSH rotation, heartbeats, and automated recovery.": "，部署在您的机柜或局域网内，统一协调工作节点纳管、租约开通、VNC/SSH 轮换、心跳巡检与自动恢复。",
+  "$99 Founding Operator Bundle →": "$99 创始运营商礼包 →",
+  "Test Live Rack Control ↓": "体验在线机柜控制 ↓",
+  "Mandatory Control Mac mini Guard (412 / 423)": "强制控制主机准入锁（412 / 423）",
+  "Zero Inbound Rack Ports": "机房零入站端口暴露",
+  "Cloudflare D1 Global Control Plane": "Cloudflare D1 全球边缘控制面",
+  "0% Lease Revenue Cut": "0% 租赁流水抽成",
+  "Live MacHub Rack & Control Host Playground": "MacHub 实时机柜与控制主机沙盒",
+  "(Real D1 API on machub.aiptv.io)": "（真实请求 machub.aiptv.io 线上 D1）",
+  "Ready": "就绪",
+  "1. New Sandbox Rack": "1. 新建沙盒机柜",
+  "2. Add Worker First (412)": "2. 直接加工作机（412 拦截）",
+  "3. Bind Control Mac mini": "3. 绑定控制主机 Mac mini",
+  "4. Control Heartbeat": "4. 控制主机心跳上线",
+  "5. Onboard M4 Worker": "5. 纳管 M4 工作节点",
+  "6. Provision Lease": "6. 分配客户租约",
+  "7. Control Pull & Ack": "7. 控制主机拉取并回执",
+  "8. Reclaim Lease": "8. 回收并清理租约",
+  "9. Control Offline (423)": "9. 模拟离线锁单（423）",
+  "Live Rack Topology": "实时机柜拓扑",
+  "LIVE RACK TOPOLOGY": "实时机柜拓扑",
+  "Not initialized": "未初始化",
+  "Leases & Control Command Queue": "租约状态与控制指令队列",
+  "LEASES & CONTROL COMMAND QUEUE": "租约状态与控制指令队列",
+  "Control: None": "控制主机：未绑定",
+  "Control: None (Locked)": "控制主机：未绑定（已锁定）",
+  "Control: ONLINE": "控制主机：在线",
+  "Control: OFFLINE": "控制主机：离线",
+  "CONTROL HOST ARCHITECTURE": "控制主机架构",
+  "Why Every Cluster Requires a Dedicated Control Mac mini": "为什么每个机群都必须配备一台专属控制主机 Mac mini",
+  "Your rack stays completely private behind NAT. Only your Control Host Mac mini talks outbound to Cloudflare Edge, keeping SSH/MDM/VNC credentials inside your local network.": "您的机柜全程隐藏在 NAT 内网之后，仅由控制主机 Mac mini 主动向 Cloudflare 边缘节点发起出站拉取，SSH/MDM/VNC 高权限凭据绝不出内网。",
+  "Step 01 · Gate": "步骤 01 · 准入守卫",
+  "Bind Control Host": "绑定控制主机",
+  "Worker onboarding is hard-blocked (": "未绑定",
+  ") until a": "前，添加工作节点会被服务端强制拦截（",
+  "Mac mini is bound to the rack.": "Mac mini 绑定后自动解锁）。",
+  "Step 02 · Heartbeat": "步骤 02 · 心跳拉取",
+  "30s Outbound Poll": "30 秒出站轮询",
+  "The Control Mac mini runs": "控制主机运行",
+  ", reporting load & pulling queued tasks over HTTPS with zero open ports.": "常驻服务，通过 HTTPS 上报负载并拉取队列指令，无需开放任何公网端口。",
+  "Step 03 · Execute": "步骤 03 · 本地执行",
+  "LAN Provision & Wipe": "局域网开通与回收",
+  "Control Host configures local Worker Mac minis over LAN SSH/Tailscale, returns VNC endpoints, and ACKs completion.": "控制主机通过局域网 SSH/Tailscale 配置目标工作机、生成 VNC 地址并向云端回传执行结果。",
+  "Step 04 · Safety": "步骤 04 · 断线保护",
+  "180s Offline Lock": "180 秒离线锁单",
+  "If the Control Host stops pulsing, lease assignment automatically locks (": "一旦控制主机超过 180 秒无心跳，系统自动触发锁单（",
+  ") so customers never get stuck on dead racks.": "），防止客户买到离线故障机。",
+  "OPERATOR QUICKSTART": "运营方快速接入",
+  "Deploy Your Control Host in Under 2 Minutes": "2 分钟内上线您的控制主机",
+  "Zero external dependencies on macOS. Works with Node.js 20+ and Apple Silicon Mac mini (M1/M2/M4).": "macOS 零外部依赖，原生兼容 Node.js 20+ 与全系 Apple Silicon Mac mini（M1/M2/M4）。",
+  "1. Control Daemon (launchd)": "1. 控制主机守护进程（launchd）",
+  "2. Rack & Control Bind": "2. 创建机柜与绑定主控",
+  "3. Lease & Reclaim": "3. 租约开通与回收",
+  "4. Remote Node Ops": "4. 远程节点运维",
+  "OPERATOR COMPARISON": "方案横向对比",
+  "Built for Independent Bare-Metal Mac mini Hosts": "专为独立物理机 Mac mini 服务商设计",
+  "Capability": "核心能力",
+  "Manual SSH + Spreadsheets": "手工 SSH + 表格登记",
+  "AWS EC2 Mac Dedicated": "AWS EC2 Mac 专属宿主机",
+  "MacHub Fleet (machub.aiptv.io)": "MacHub 机群（machub.aiptv.io）",
+  "Dedicated Control Mac mini Guard": "专属控制主机准入校验",
+  "None (ad-hoc scripts)": "无（零散脚本）",
+  "AWS Nitro hardware": "AWS Nitro 硬件",
+  "Enforced in D1 (412 / 423 API locks)": "D1 服务端强校验（412 / 423 拦截）",
+  "Inbound Rack Firewall Exposure": "机房公网入站端口暴露",
+  "Public SSH/VNC ports exposed": "公网直接暴露 SSH/VNC 端口",
+  "VPC / Bastion setup": "需配置 VPC 与跳板机",
+  "Zero inbound ports (Outbound poll)": "零入站端口（纯出站轮询）",
+  "Hardware Economics": "硬件采购与成本",
+  "Own Mac minis": "自有 Mac mini",
+  "~$1.08+/hr ($780+/mo min 24h)": "约 $1.08+/小时（最低 24h，月均 $780+）",
+  "Bring your own M4 Mac minis ($0 markup)": "自带 M4 Mac mini（零硬件加价）",
+  "Lease Lifecycle & Reclaim Queue": "租约生命周期与回收队列",
+  "Manual user deletion": "人工手动删号清理",
+  "Manual AMI scrub": "人工重建镜像",
+  "Queued provision / reclaim + ACK trail": "队列自动开通/回收 + 全程回执审计",
+  "Licensing & Billing Integration": "授权与计费联动",
+  "Disconnected": "相互割裂",
+  "AWS Marketplace fees": "AWS 市场高额抽成",
+  "Native share with keys.aiptv.io (0% cut)": "与 keys.aiptv.io 原生互通（0% 抽成）",
+  "TRANSPARENT OPERATOR PRICING": "透明的运营商定价",
+  "Flat Control Plane Pricing — 0% Cut on Your Leases": "固定控制面费用——租赁收入 0% 抽成",
+  "Keep 100% of what you charge Mac mini renters on": "您在",
+  "or Stripe.": "或 Stripe 收取的 Mac mini 租金 100% 归您所有。",
+  "STARTER RACK": "入门机柜版",
+  "Validate your first home or office Mac mini rack.": "适合验证首个家庭或办公室 Mac mini 机柜。",
+  "✓ 1 Control Host Mac mini + up to 5 Workers": "✓ 1 台控制主机 + 最多 5 台工作节点",
+  "✓ 412 / 423 Control Host guardrails": "✓ 412 / 423 控制主机准入与离线保护",
+  "✓ macOS launchd heartbeat & command agent": "✓ macOS launchd 常驻心跳与指令代理",
+  "✓ Full REST API & D1 audit log": "✓ 完整 REST API 与 D1 审计日志",
+  "FOUNDING OPERATOR BUNDLE": "创始运营商旗舰包",
+  "One-time launch pass across MacHub, Keys & Agents.": "一次性买断两年通行证，打通 MacHub、Keys 与 Agents。",
+  "✓ Unlimited clusters & up to 100 Mac mini nodes": "✓ 无限机柜集群，支持多达 100 台 Mac mini",
+  "✓ Automated Stripe webhook → Lease provisioning": "✓ Stripe 支付回调自动开通租约",
+  "✓ Remote VNC rotation & wipe command hooks": "✓ 远程 VNC 密码轮换与自定义清理钩子",
+  "✓ Includes keys.aiptv.io & agents.aiptv.io Pro": "✓ 同步包含 keys.aiptv.io 与 agents.aiptv.io 专业版",
+  "COLOCATION / MULTI-RACK": "托管机房 / 多机柜版",
+  "For regional bare-metal Mac clouds and CI farms.": "面向区域物理机 Mac 云与大型 CI 构建集群。",
+  "✓ Multi-region racks with dedicated Control Hosts": "✓ 多区域机柜与独立控制主机调度",
+  "✓ Telegram / Webhook offline alerts (<60s)": "✓ Telegram / Webhook 离线告警（<60s）",
+  "✓ Custom MDM / Tart / macOS VM wipe scripts": "✓ 定制 MDM / Tart / macOS 虚拟机重置脚本",
+  "✓ Priority engineering onboarding": "✓ 专属工程团队优先接入支持",
+  "OPERATOR ONBOARDING": "服务商入驻申请",
+  "Get Your Production Operator API Key": "获取您的生产环境运营商 API 密钥",
+  "Tell us how many Mac minis you run (minimum 1 Control Host Mac mini required) and we will email your tenant key & Tailscale setup guide.": "填写您的 Mac mini 规模（至少需配备 1 台控制主机），我们将把生产密钥与 Tailscale 部署指南发送至您的邮箱。",
+  "1 Control + 2-5 Worker Mac minis": "1 台控制主机 + 2–5 台工作机",
+  "1 Control + 6-25 Worker Mac minis": "1 台控制主机 + 6–25 台工作机",
+  "Multi-Rack (25+ Mac minis)": "多机柜集群（25 台以上 Mac mini）",
+
+  // === machub.aiptv.io/console 运营控制台 ===
+  "MacHub Operator Console": "MacHub 运营控制台",
+  "Auto 15s": "每 15 秒自动刷新",
+  "Operator Console Login": "运营控制台登录",
+  "Connect Console": "登录控制台",
+  "Key stays in your browser localStorage only.": "密钥仅保存在您本地浏览器 localStorage，不会上传第三方。",
+  "Preview with Sandbox Key": "使用沙盒密钥预览",
+  "Rack Clusters": "机柜集群",
+  "Control Hosts Online": "在线控制主机",
+  "Worker Mac minis": "工作节点 Mac mini",
+  "Active / Provisioning Leases": "活跃 / 开通中租约",
+  "Control Host Registered — Copy & Run on Your Control Mac mini Now (Shown Once)": "控制主机已绑定——请立即复制并在控制主机 Mac mini 上执行（仅展示一次）",
+  "Dismiss": "关闭",
+  "Copy Install Command": "复制安装命令",
+  "Your Rack Clusters": "您的机柜集群",
+  "+ NEW RACK CLUSTER": "+ 新建机柜集群",
+  "Create Cluster": "创建机柜",
+  "Select or create a rack cluster": "请选择或创建一个机柜集群",
+  "Choose a cluster on the left to inspect its Control Host and Worker fleet.": "在左侧选择一个机柜，即可查看控制主机心跳与工作节点池。",
+  "Worker Mac mini Fleet": "工作节点 Mac mini 列表",
+  "+ Onboard Worker": "+ 纳管工作机",
+  "REGISTER WORKER MAC MINI": "纳管工作节点 MAC MINI",
+  "Add Worker": "确认纳管",
+  "No worker Mac minis registered yet.": "暂未纳管任何工作节点 Mac mini。",
+  "No Worker Mac minis onboarded yet. Click \"+ Onboard Worker\" to add machines to your rental pool.": "暂未纳管工作节点，点击右上角「+ 纳管工作机」添加待出租的 Mac mini。",
+  "Customer Leases & Handoff": "客户租约与交付凭证",
+  "No leases yet. Click \"Lease\" on an available Worker Mac mini above.": "暂无租约。点击上方空闲工作机的「分配租约」即可下发开通。",
+  "No leases yet. Provision a Worker Mac mini above to dispatch credentials via your Control Host.": "暂无租约。请先为上方工作机分配租约，控制主机将在 30 秒内自动开通。",
+  "Control Host Command Queue & Audit Results": "控制主机指令队列与回执审计",
+  "No commands dispatched yet.": "暂无已下发的控制指令。",
+  "No Control Host commands dispatched yet.": "暂无已下发的控制主机指令。",
+  "Provision Lease": "分配租约",
+  "Rotate VNC": "轮换 VNC 密码",
+  "Telemetry": "采集遥测",
+  "Reset Session": "重置会话",
+  "Reboot": "远程重启",
+  "Remove": "移除节点",
+  "Copy Customer Handoff": "复制买家交付信息",
+  "Reclaim & Wipe": "回收并清理",
+  "Bind Control Mac mini": "绑定控制主机 Mac mini",
+  "CONTROL ONLINE": "控制主机在线",
+  "CONTROL OFFLINE (423 LOCKED)": "控制主机离线（423 已锁单）",
+  "PENDING CONTROL HOST": "待绑定控制主机",
+  "AVAILABLE": "空闲可租",
+  "ONLINE": "在线",
+  "OFFLINE": "离线",
+  "NEEDS CTRL": "待绑主控",
+  "Worker onboarding is locked (HTTP 412) until you bind one dedicated Control Host Mac mini inside your rack or LAN.": "在机柜/局域网内绑定一台专属控制主机 Mac mini 之前，纳管工作节点将被服务端锁定（HTTP 412）。",
+  "Hostname (e.g. m4-rack1-02)": "主机名（如 m4-rack1-02）",
+  "LAN / Tailscale IP": "局域网 / Tailscale IP",
+  "Tailscale / LAN IP": "Tailscale / 局域网 IP",
+  "e.g. sudbury-rack-02": "例如 sudbury-rack-02",
+  "Region": "机房区域",
+};
+
+const REGEX_RULES: Array<[string, string]> = [
+  ["^Seats Used:\\s*(\\d+)\\s*/\\s*(\\d+)\\s*\\|\\s*Ed25519 Token:\\s*(.+)$", "已用席位：$1 / $2 | Ed25519 令牌：$3"],
+  ["^(\\d+)\\s+workers\\s*·\\s*(\\d+)\\s+leases$", "$1 台工作机 · $2 个租约"],
+  ["^Hardware:\\s*(.+?)\\s*·\\s*(\\d+)GB RAM\\s*·\\s*(\\d+)GB SSD\\s*·\\s*IP:$", "硬件配置：$1 · $2GB 内存 · $3GB 硬盘 · IP："],
+  ["^Load \\(1m\\):$", "1 分钟负载："],
+  ["^· Last Heartbeat:$", "· 最近心跳："],
+  ["^LAN / Tailscale IP:$", "局域网 / Tailscale IP："],
+  ["^· Renter:$", "· 租户邮箱："],
+  ["^Plan:\\s*(.+?)\\s*·\\s*Expires:\\s*(.+?)\\s*·\\s*Endpoint:$", "套餐：$1 · 到期：$2 · 连接地址："],
+  ["^Created:\\s*(.+?)\\s*·\\s*Completed:\\s*(.+)$", "创建于：$1 · 完成于：$2"],
+  ["^Created:\\s*(.+)$", "创建于：$1"],
+  ["^LEASED:\\s*(.+)$", "已租出：$1"],
+  ["^(\\d+)s ago$", "$1 秒前"],
+  ["^(\\d+)m ago$", "$1 分钟前"],
+  ["^(\\d+)h ago$", "$1 小时前"],
+  ["^never$", "从未上报"],
+];
+
+const RUNTIME_SCRIPT = `
+(function () {
+  var DICT = __DICT__;
+  var REGEX_RAW = __REGEX__;
+  var REGEX = REGEX_RAW.map(function (r) { return [new RegExp(r[0]), r[1]]; });
+  var origText = new WeakMap();
+  var origAttr = new WeakMap();
+  var isApplying = false;
+
+  function norm(s) {
+    return String(s == null ? "" : s).replace(/\\u00a0/g, " ").replace(/\\s+/g, " ").trim();
+  }
+
+  function getCookie(name) {
+    var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+
+  function setLangStore(lang) {
+    try { localStorage.setItem("aiptv_lang", lang); } catch (e) {}
+    try {
+      var host = location.hostname || "";
+      var dom = host.endsWith("aiptv.io") ? "; domain=.aiptv.io" : "";
+      document.cookie = "aiptv_lang=" + lang + "; path=/" + dom + "; max-age=31536000; SameSite=Lax";
+    } catch (e) {}
+  }
+
+  function detectLang() {
+    try {
+      var qp = new URLSearchParams(location.search).get("lang");
+      if (qp === "zh" || qp === "en") { setLangStore(qp); return qp; }
+    } catch (e) {}
+    var c = getCookie("aiptv_lang");
+    if (c === "zh" || c === "en") return c;
+    try {
+      var ls = localStorage.getItem("aiptv_lang");
+      if (ls === "zh" || ls === "en") return ls;
+    } catch (e) {}
+    return (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  }
+
+  var currentLang = detectLang();
+
+  function translateRaw(raw) {
+    var trimmed = norm(raw);
+    if (!trimmed) return raw;
+    var lead = (raw.match(/^\\s*/) || [""])[0];
+    var trail = (raw.match(/\\s*$/) || [""])[0];
+    if (Object.prototype.hasOwnProperty.call(DICT, trimmed)) {
+      return lead + DICT[trimmed] + trail;
+    }
+    for (var i = 0; i < REGEX.length; i++) {
+      if (REGEX[i][0].test(trimmed)) {
+        return lead + trimmed.replace(REGEX[i][0], REGEX[i][1]) + trail;
+      }
+    }
+    return raw;
+  }
+
+  function isSkippedEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = el.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "PRE" || tag === "CODE" || tag === "TEXTAREA") return true;
+    if (el.getAttribute && el.getAttribute("data-no-i18n") === "1") return true;
+    return false;
+  }
+
+  function walk(node, lang) {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      if (!origText.has(node)) origText.set(node, node.nodeValue || "");
+      var base = origText.get(node);
+      var target = lang === "zh" ? translateRaw(base) : base;
+      if (node.nodeValue !== target) node.nodeValue = target;
+      return;
+    }
+    if (node.nodeType !== 1 || isSkippedEl(node)) return;
+
+    var attrs = ["placeholder", "title"];
+    for (var a = 0; a < attrs.length; a++) {
+      var attr = attrs[a];
+      if (node.hasAttribute(attr)) {
+        var map = origAttr.get(node);
+        if (!map) { map = {}; origAttr.set(node, map); }
+        if (!(attr in map)) map[attr] = node.getAttribute(attr) || "";
+        var origV = map[attr];
+        var nextV = lang === "zh" ? translateRaw(origV) : origV;
+        if (node.getAttribute(attr) !== nextV) node.setAttribute(attr, nextV);
+      }
+    }
+
+    var child = node.firstChild;
+    while (child) {
+      walk(child, lang);
+      child = child.nextSibling;
+    }
+  }
+
+  function updateToggleBtn() {
+    var btn = document.getElementById("aiptv-lang-btn");
+    if (!btn) return;
+    btn.textContent = currentLang === "zh" ? "EN" : "中文";
+    btn.title = currentLang === "zh" ? "Switch to English" : "切换为中文";
+    document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+  }
+
+  function applyLang(lang) {
+    currentLang = lang;
+    setLangStore(lang);
+    isApplying = true;
+    try {
+      walk(document.body, lang);
+      updateToggleBtn();
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  function mountToggle() {
+    if (document.getElementById("aiptv-lang-btn")) return;
+    var btn = document.createElement("button");
+    btn.id = "aiptv-lang-btn";
+    btn.type = "button";
+    btn.setAttribute("data-no-i18n", "1");
+    btn.style.cssText = "padding:6px 11px;border-radius:8px;border:1px solid rgba(148,163,184,0.34);background:rgba(15,23,42,0.88);color:#f8fafc;font-size:12.5px;font-weight:700;cursor:pointer;line-height:1.2;white-space:nowrap;flex-shrink:0;";
+    btn.addEventListener("click", function () {
+      applyLang(currentLang === "zh" ? "en" : "zh");
+    });
+
+    var navTarget = document.querySelector(".nav-inner, .topbar-inner");
+    if (navTarget) {
+      navTarget.appendChild(btn);
+    } else {
+      btn.style.position = "fixed";
+      btn.style.bottom = "16px";
+      btn.style.left = "16px";
+      btn.style.zIndex = "9999";
+      document.body.appendChild(btn);
+    }
+    updateToggleBtn();
+  }
+
+  function init() {
+    mountToggle();
+    if (currentLang === "zh") applyLang("zh");
+
+    var obs = new MutationObserver(function (muts) {
+      if (isApplying || currentLang !== "zh") return;
+      isApplying = true;
+      try {
+        for (var i = 0; i < muts.length; i++) {
+          var m = muts[i];
+          if (m.type === "characterData" && m.target && m.target.nodeType === 3) {
+            if (!isSkippedEl(m.target.parentNode)) {
+              origText.set(m.target, m.target.nodeValue || "");
+              walk(m.target, "zh");
+            }
+          } else if (m.type === "childList") {
+            for (var j = 0; j < m.addedNodes.length; j++) {
+              walk(m.addedNodes[j], "zh");
+            }
+          }
+        }
+      } finally {
+        isApplying = false;
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
+`;
+
+const I18N_SNIPPET = `<script id="aiptv-i18n">${RUNTIME_SCRIPT
+  .replace("__DICT__", JSON.stringify(DICT).replace(/</g, "\\u003c"))
+  .replace("__REGEX__", JSON.stringify(REGEX_RULES).replace(/</g, "\\u003c"))}</script>`;
+
+export function injectBilingualSupport(html: string): string {
+  if (!html || html.includes('id="aiptv-i18n"')) return html;
+  if (html.includes("</body>")) {
+    return html.replace("</body>", `${I18N_SNIPPET}\n</body>`);
+  }
+  return html + I18N_SNIPPET;
+}
