@@ -1005,54 +1005,13 @@ export function renderLandingPage(): string {
     }
 
     var SNIPPETS = {
-      export: [
-        "# 100% local, zero dependencies - export all LS keys & active devices",
-        "LS_API_KEY=your_read_only_key node tools/ls-exporter.mjs > ls_backup.json",
-        "",
-        "# Import verbatim into your payment-agnostic entitlement ledger",
-        "curl -X POST ${API_BASE}/v1/migrations/lemonsqueezy " + b + b + ",",
-        "  -H " + q + "Authorization: Bearer uli_live_..." + q + " " + b + b + ",",
-        "  -H " + q + "Content-Type: application/json" + q + " " + b + b + ",",
-        "  -d @ls_backup.json"
-      ].join('\n'),
-      validate: [
-        "// Validate in 5 lines of code (<50ms global edge latency)",
-        "const res = await fetch(" + q + "${API_BASE}/v1/licenses/validate" + q + ", {",
-        "  method: " + q + "POST" + q + ",",
-        "  headers: { " + q + "Content-Type" + q + ": " + q + "application/json" + q + " },",
-        "  body: JSON.stringify({",
-        "    tenant_id: " + q + "ten_your_id" + q + ",",
-        "    license_key: " + q + "LS-EXISTING-KEY-2026" + q + ",",
-        "    device_uuid: machineFingerprint",
-        "  })",
-        "});",
-        "const { valid, status, offline_token } = await res.json();"
-      ].join('\n'),
-      offline: [
-        "// Verify locally with your Ed25519 public key - zero network required",
-        "node tools/verify-offline.mjs " + q + "<YOUR_SIGNING_PUBLIC_KEY>" + q + " " + q + "<OFFLINE_TOKEN>" + q + ",",
-        "",
-        "// Output:",
-        "{",
-        "  \"verified\": true,",
-        "  \"expired\": false,",
-        "  \"payload\": { \"sub\": \"ent_9f8a\", \"dev\": \"mac-m4-01\", \"st\": \"active\" }",
-        "}"
-      ].join('\n'),
-      webhook: [
-        "# Bind your Stripe webhook signing secret once",
-        "curl -X POST ${API_BASE}/v1/manage/providers " + b + b + ",",
-        "  -H " + q + "Authorization: Bearer uli_live_..." + q + " " + b + b + ",",
-        "  -H " + q + "Content-Type: application/json" + q + " " + b + b + ",",
-        "  -d " + q + "{\"provider\":\"stripe\",\"webhook_secret\":\"whsec_...\"}" + q + ",",
-        "",
-        "# Point Stripe to: ${API_BASE}/v1/webhooks/stripe/YOUR_TENANT_ID",
-        "# Paid -> Auto-mint key + Send Resend Email + Send Telegram Bot alert",
-        "# Refunded -> Instant revocation + Edge KV cache purge"
-      ].join('\n')
-    };
+      "export": "# 100% local, zero dependencies - export all LS keys & active devices\nLS_API_KEY=your_read_only_key node tools/ls-exporter.mjs > ls_backup.json\n\n# Import verbatim into your payment-agnostic entitlement ledger\ncurl -X POST https://keys.aiptv.io/v1/migrations/lemonsqueezy \\\n  -H 'Authorization: Bearer uli_live_...' \\\n  -H 'Content-Type: application/json' \\\n  -d @ls_backup.json",
+      "validate": "// Validate in 5 lines of code (<50ms global edge latency)\nconst res = await fetch('https://keys.aiptv.io/v1/licenses/validate', {\n  method: 'POST',\n  headers: { 'Content-Type': 'application/json' },\n  body: JSON.stringify({\n    tenant_id: 'ten_your_id',\n    license_key: 'LS-EXISTING-KEY-2026',\n    device_uuid: machineFingerprint\n  })\n});\nconst { valid, status, offline_token } = await res.json();",
+      "offline": "// Verify locally with your Ed25519 public key - zero network required\nnode tools/verify-offline.mjs '<YOUR_SIGNING_PUBLIC_KEY>' '<OFFLINE_TOKEN>'\n\n// Output:\n{\n  \"verified\": true,\n  \"expired\": false,\n  \"payload\": { \"sub\": \"ent_9f8a\", \"dev\": \"mac-m4-01\", \"st\": \"active\" }\n}",
+      "webhook": "# Bind your Stripe webhook signing secret once\ncurl -X POST https://keys.aiptv.io/v1/manage/providers \\\n  -H 'Authorization: Bearer uli_live_...' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"provider\":\"stripe\",\"webhook_secret\":\"whsec_...\"}'\n\n# Point Stripe to: https://keys.aiptv.io/v1/webhooks/stripe/YOUR_TENANT_ID\n# Paid -> Auto-mint key + Send Resend Email + Send Telegram Bot alert\n# Refunded -> Instant revocation + Edge KV cache purge"
+};
 
-function showTab(key, btn) {
+    function showTab(key, btn) {
       document.getElementById("code-display").textContent = SNIPPETS[key];
       var btns = document.querySelectorAll(".tab-btn");
       for (var i = 0; i < btns.length; i++) btns[i].classList.remove("active");
