@@ -502,9 +502,23 @@ machubRoutes.post("/leases/:id/reclaim", requireTenantAuth, async (c) => {
   ).bind(leaseId, tenant.id).first<any>();
   if (!lease) return c.json({ ok: false, error: "LEASE_NOT_FOUND" }, 404);
   if (!lease.control_host_id) return c.json({ ok: false, error: "CONTROL_HOST_REQUIRED" }, 412);
+  if (lease.status === "reclaiming" || lease.status === "reclaimed") {
+    return c.json({ ok: true, lease_id: leaseId, status: lease.status, already_queued: true });
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const ctrl = await c.env.DB.prepare(
+    `SELECT id, last_heartbeat_at FROM machub_nodes WHERE id = ?`
+  ).bind(lease.control_host_id).first<any>();
+  if (!ctrl || !ctrl.last_heartbeat_at || now - ctrl.last_heartbeat_at > CONTROL_TIMEOUT_SEC) {
+    return c.json({
+      ok: false,
+      error: "CONTROL_HOST_OFFLINE",
+      message: "Control Mac mini must send a heartbeat within 180s to provision or modify leases.",
+    }, 423);
+  }
 
   const cmdId = `cmd_${crypto.randomUUID().slice(0, 8)}`;
-  const now = Math.floor(Date.now() / 1000);
   await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE machub_leases SET status = 'reclaiming', updated_at = ? WHERE id = ?`).bind(now, leaseId),
     c.env.DB.prepare(
@@ -1110,7 +1124,13 @@ export function renderMacHubPage(): string {
         });
         await refreshFleet();
         setBtns(true);
-        setOut("200 Reclaim Queued", "badge-warn", r.ms, r.data, "HTTP " + r.status + " - Reclaim queued; click Step 7 to ACK wipe on Control Host");
+        if (r.status === 423) {
+          setOut("423 Control Offline", "badge-err", r.ms, r.data, "HTTP 423 - Reclaim blocked because Control Mac mini heartbeat expired");
+        } else if (r.data.already_queued) {
+          setOut("Already Reclaiming", "badge-warn", r.ms, r.data, "HTTP 200 - Reclaim already queued for this lease (idempotent)");
+        } else {
+          setOut("200 Reclaim Queued", "badge-warn", r.ms, r.data, "HTTP " + r.status + " - Reclaim queued; click Step 7 to ACK wipe on Control Host");
+        }
       } catch (e) {
         setBtns(true);
         setOut("Network Error", "badge-err", "-- ms", { error: String(e) }, "Error");
