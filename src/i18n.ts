@@ -415,6 +415,29 @@ const DICT: Record<string, string> = {
   'Open Customer Portal': '打开客户交付页',
   'Copy Portal Link': '复制交付链接',
   'Credentials Ready': '凭证已就绪',
+  // Phase B: keys.aiptv.io full bilingual coverage
+  "Import existing Lemon Squeezy keys and active device UUIDs verbatim. Switch between Stripe, Paddle, Polar, PayPal, or Crypto in 5 minutes without breaking a single customer's app.": "原样导入现有 Lemon Squeezy 授权码与活跃设备 UUID；5 分钟内切换 Stripe、Paddle、Polar、PayPal 或加密支付，不影响任何现有客户。",
+  "$99 Assisted Migration + 2-Year Flagship Pack ->": "$99 协助迁移 + 两年旗舰包 →",
+  "Explore Edge & Ed25519 Offline Sandbox ↓": "体验边缘授权与 Ed25519 离线沙盒 ↓",
+  "Cloudflare Global Edge (<50ms)": "Cloudflare 全球边缘（<50ms）",
+  "Browser-Local Ed25519 Offline Verify": "浏览器本地 Ed25519 离线验签",
+  "Automated Email + R2 + Telegram Delivery": "自动邮件 + R2 + Telegram 交付",
+  "Live Edge Licensing & Ed25519 Offline Sandbox": "在线边缘授权与 Ed25519 离线沙盒",
+  "No active sandbox license yet": "暂无激活的沙盒授权",
+  "Export LS Keys (Local)": "导出 LS 授权（本地）",
+  "Validate on Edge": "边缘校验",
+  "Offline Verify (Ed25519)": "离线验签（Ed25519）",
+  "Stripe Auto-Delivery": "Stripe 自动交付",
+  "Open Source on GitHub": "GitHub 开源仓库",
+  "UNIVERSAL ENTITLEMENT LAYER": "通用权益与授权层",
+  "Built to survive every payment migration": "为每一次支付通道迁移而生",
+  "Keep your payment provider interchangeable while owning your customer entitlements, device seats, and delivery forever.": "让支付渠道可随时替换，同时永久掌握客户权益、设备席位与交付链路。",
+  "Zero-Downtime Lemon Squeezy Import": "零停机 Lemon Squeezy 导入",
+  "Run our zero-dependency local exporter and upload your keys + device instances verbatim. Existing customers stay activated and never re-enter a license key.": "运行零依赖本地导出脚本，原样上传授权码与设备实例；存量客户保持已激活，无需重新输入授权码。",
+  "Idempotent BYO Payment Webhooks": "幂等自带支付 Webhook",
+  "Connect Stripe, Paddle, PayPal, or Crypto. Order paid triggers key issuance; refund revokes access instantly.": "接入 Stripe、Paddle、PayPal 或加密支付；付款自动发码，退款即时吊销权限。",
+  "AI Agents": "智能体商业",
+
 };
 
 const REGEX_RULES: Array<[string, string]> = [
@@ -574,7 +597,7 @@ const RUNTIME_SCRIPT = `
     btn.id = "aiptv-lang-btn";
     btn.type = "button";
     btn.setAttribute("data-no-i18n", "1");
-    btn.style.cssText = "padding:6px 11px;border-radius:8px;border:1px solid rgba(148,163,184,0.34);background:rgba(15,23,42,0.88);color:#f8fafc;font-size:12.5px;font-weight:700;cursor:pointer;line-height:1.2;white-space:nowrap;flex-shrink:0;";
+    btn.style.cssText = "padding:6px 11px;border-radius:8px;border:1px solid rgba(148,163,184,0.34);background:rgba(15,23,42,0.88);color:#f8fafc;font-size:12.5px;font-weight:700;cursor:pointer;line-height:1.2;white-space:nowrap;flex-shrink:0;";var st=document.createElement("style");st.textContent="nav a,.nav a{white-space:nowrap;flex-shrink:0;}";document.head.appendChild(st);
     btn.addEventListener("click", function () {
       applyLang(currentLang === "zh" ? "en" : "zh");
     });
