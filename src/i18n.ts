@@ -259,6 +259,44 @@ const DICT: Record<string, string> = {
   "Tailscale / LAN IP": "Tailscale / 局域网 IP",
   "e.g. sudbury-rack-02": "例如 sudbury-rack-02",
   "Region": "机房区域",
+  // === aiptv.io 补全词条 ===
+  "AIPTV.io — Edge Infrastructure, Licensing & Agent Commerce": "AIPTV.io — 边缘基础设施、软件授权与智能体商业",
+  "Flagship Release: Universal License Infrastructure is now live on keys.aiptv.io": "旗舰发布：通用软件授权基础设施已在 keys.aiptv.io 正式上线",
+  "Edge-Native Infrastructure for Software & Autonomous Agents.": "面向软件与自主 AI 智能体的边缘原生基础设施。",
+  "We build focused, low-latency cloud utilities on Cloudflare Edge — spanning payment-agnostic software licensing, AI Agent commerce guardrails, AI search visibility, and structured data APIs.": "我们基于 Cloudflare 边缘网络构建专注、低延迟的云基础设施工具——涵盖不绑定支付商的软件授权、AI 智能体商业护栏、AI 搜索可见度以及结构化数据 API。",
+  "Explore Products ↓": "探索产品矩阵 ↓",
+  "View Open Source on GitHub": "在 GitHub 查看开源代码",
+  "Product Suite": "产品矩阵",
+  "Modular utilities. Zero vendor lock-in.": "模块化云工具，零厂商锁定。",
+  "Each product runs independently on dedicated edge subdomains with flat, transparent pricing.": "每款产品均独立运行于专属边缘子域名，采用固定、透明的计费模式。",
+  "● Live Production": "● 生产环境已上线",
+  "Universal License Infrastructure": "通用软件授权基础设施",
+  "Decouple software license keys and customer entitlements from Lemon Squeezy, Stripe, Paddle, PayPal, or Crypto. Includes 1-click verbatim Lemon Squeezy import, Ed25519 offline tokens, and automated Email + Telegram delivery.": "将软件许可证密钥与客户权益彻底解耦于 Lemon Squeezy、Stripe、Paddle、PayPal 或加密货币支付。支持一键原样导入 Lemon Squeezy 密钥、Ed25519 离线令牌验证，以及自动化邮件与 Telegram 交付。",
+  "Edge Latency": "边缘响应延迟",
+  "<50ms Global (KV + D1)": "全球 <50ms（KV + D1）",
+  "Offline Security": "离线安全验签",
+  "Ed25519 Signed Tokens": "Ed25519 签名令牌",
+  "Delivery Channels": "自动交付渠道",
+  "Email, R2 Links & Telegram": "邮件、R2 下载链接与 Telegram",
+  "Revenue Cut": "交易流水抽成",
+  "0% (BYO Payments)": "0%（自带支付通道）",
+  "High-precision structured extraction for complex PDFs, procurement tenders, compliance certificates, and multi-column product catalogs — engineered for downstream automation and AI agents.": "面向复杂 PDF、采购标书、合规证书与多栏产品目录的高精度结构化提取——专为下游自动化与 AI 智能体打造。",
+  "Tender PDFs": "招投标 PDF",
+  "Catalog SKUs": "产品目录 SKU",
+  "Strict Schema": "严格 Schema 校验",
+  "Join Roadmap Updates": "订阅路线图更新",
+  "Engineering Principles": "工程设计原则",
+  "Built for speed, auditability, and uptime": "为极致速度、可审计性与高可用而生",
+  "100% Edge": "100% 边缘架构",
+  "Cloudflare Native": "Cloudflare 原生",
+  "Workers, D1, KV, and R2 deployed across 300+ global edge locations with sub-50ms responses and zero cold-start bottlenecks.": "基于 Workers、D1、KV 与 R2 部署在全球 300+ 边缘节点，实现 50ms 以内响应且无冷启动瓶颈。",
+  "Open-Core": "开源核心",
+  "Inspectable & Portable": "可审计、可迁移",
+  "Core exporters, offline verifiers, and schemas stay public on GitHub so developers never trade one black box for another.": "核心导出工具、离线验签器与数据表结构均在 GitHub 公开，确保开发者绝不陷入新的黑盒锁定。",
+  "0% Cut": "0% 抽成",
+  "Predictable Flat Fees": "可预测的固定定价",
+  "Keep your own payment processors and margins. Pay simple flat infrastructure pricing with no surprise revenue sharing.": "保留您自己的支付通道与全部利润，仅支付简单固定的基础设施费用，无任何隐性营收分成。",
+  "© 2026 AIPTV.io — Independent Cloud & Developer Infrastructure.": "© 2026 AIPTV.io — 独立云端与开发者基础设施。",
 };
 
 const REGEX_RULES: Array<[string, string]> = [
@@ -385,11 +423,13 @@ const RUNTIME_SCRIPT = `
     document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
   }
 
+  var origTitle = document.title;
   function applyLang(lang) {
     currentLang = lang;
     setLangStore(lang);
     isApplying = true;
     try {
+      document.title = lang === "zh" ? translateRaw(origTitle) : origTitle;
       walk(document.body, lang);
       updateToggleBtn();
     } finally {
