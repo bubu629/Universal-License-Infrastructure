@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { handleStripeWebhook } from "./webhooks";
+import { renderLandingPage } from "./landing";
 
 type Bindings = {
   DB: D1Database;
@@ -50,7 +51,6 @@ async function signOfflineToken(privateKeyB64: string, payload: Record<string, u
   return `${signingInput}.${toBase64Url(sig)}`;
 }
 
-// 商户 API Key 鉴权中间件（管理端路由专用）
 async function requireTenantAuth(c: any, next: any) {
   const auth = c.req.header("Authorization") || "";
   if (!auth.startsWith("Bearer ")) return c.json({ ok: false, error: "MISSING_BEARER_TOKEN" }, 401);
@@ -61,109 +61,8 @@ async function requireTenantAuth(c: any, next: any) {
   await next();
 }
 
-// ==========================================
-// 1. 英文高转化落地页
-// ==========================================
-app.get("/", (c) => {
-  return c.html(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Universal License Infrastructure — Decouple Keys From Payment Processors</title>
-  <style>
-    :root { --bg:#0b0f17; --card:#131a27; --border:#233046; --text:#e5edf7; --muted:#94a3b8; --accent:#3b82f6; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
-    .wrap { max-width:860px; margin:0 auto; padding:56px 20px 80px; }
-    .badge { display:inline-block; background:#1e293b; border:1px solid #334155; color:#93c5fd; padding:4px 12px; border-radius:99px; font-size:13px; margin-bottom:20px; }
-    h1 { font-size:clamp(32px,5vw,48px); line-height:1.15; margin:0 0 18px; letter-spacing:-0.02em; }
-    .sub { font-size:18px; color:var(--muted); max-width:680px; margin:0 0 32px; }
-    .box { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:24px; margin:28px 0; }
-    form { display:flex; flex-wrap:wrap; gap:10px; }
-    input, select { flex:1; min-width:200px; padding:12px 14px; border-radius:8px; border:1px solid var(--border); background:#0b0f17; color:var(--text); font-size:15px; }
-    button { background:var(--accent); color:#fff; border:none; padding:12px 22px; border-radius:8px; font-size:15px; font-weight:600; cursor:pointer; }
-    button:hover { opacity:0.92; }
-    pre { background:#070a10; border:1px solid var(--border); padding:16px; border-radius:8px; overflow-x:auto; font-size:13px; color:#cbd5e1; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:16px; margin-top:28px; }
-    .trust { display:flex; flex-wrap:wrap; gap:18px; color:var(--muted); font-size:13px; margin-top:16px; }
-    #msg { margin-top:12px; font-size:14px; color:#4ade80; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="badge">Lemon Squeezy stops processing March 31, 2027 — Don't get locked in twice</div>
-    <h1>Decouple Your License Keys From Your Payment Processor.</h1>
-    <p class="sub">Import existing Lemon Squeezy keys &amp; device UUIDs verbatim. Switch between Stripe, Paddle, Polar, PayPal, or Crypto anytime without breaking a single paying customer's install. $0 transaction fees.</p>
+app.get("/", (c) => c.html(renderLandingPage()));
 
-    <div class="box">
-      <h3 style="margin-top:0">Get Free Migration Access (or Lock the $99 Founding Deal — 20 Spots)</h3>
-      <form id="wl">
-        <input type="email" id="email" required placeholder="founder@yourdomain.com" />
-        <select id="provider">
-          <option value="lemonsqueezy">Migrating from Lemon Squeezy</option>
-          <option value="stripe">Using Stripe / Paddle</option>
-          <option value="multi">Multi-Gateway (Crypto / PayPal / Alipay)</option>
-        </select>
-        <button type="submit">Request Early Access →</button>
-      </form>
-      <div id="msg"></div>
-      <div class="trust">
-        <span>⚡ Cloudflare Edge (&lt;50ms global)</span>
-        <span>🔐 Ed25519 Offline Token Verification</span>
-        <span>🛡️ BYO Payments — We Never Touch Your Funds</span>
-      </div>
-    </div>
-
-    <div class="box">
-      <h3 style="margin-top:0">Validate in 5 Lines of Code</h3>
-      <pre>const res = await fetch("https://keys.aiptv.io/v1/licenses/validate", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ tenant_id: "ten_demo", license_key: "LS-KEY-1234", device_uuid: "mac-m4-uuid" })
-});
-const { valid, status, offline_token } = await res.json();</pre>
-    </div>
-
-    <div class="grid">
-      <div class="box" style="margin:0">
-        <strong>1. Zero-Downtime Import</strong>
-        <p style="color:var(--muted);font-size:14px">Preserve existing Lemon Squeezy keys &amp; active devices verbatim. Existing users never re-enter a key.</p>
-      </div>
-      <div class="box" style="margin:0">
-        <strong>2. BYO Payment Webhooks</strong>
-        <p style="color:var(--muted);font-size:14px">Paid → auto-deliver via Email, R2 download link, or Telegram Bot. Refunded → instant revocation.</p>
-      </div>
-      <div class="box" style="margin:0">
-        <strong>3. Flat $19/mo Pricing</strong>
-        <p style="color:var(--muted);font-size:14px">Free up to 50 active keys. $19/mo Indie (2,000 keys). $49/mo Pro with custom domain. Zero revenue cut.</p>
-      </div>
-    </div>
-  </div>
-  <script>
-    document.getElementById("wl").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const res = await fetch("/v1/waitlist", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: document.getElementById("email").value,
-          current_provider: document.getElementById("provider").value
-        })
-      });
-      const data = await res.json();
-      document.getElementById("msg").textContent = data.ok
-        ? "You're on the list! We'll send your sandbox API key & LS migration script shortly."
-        : (data.error || "Something went wrong.");
-    });
-  </script>
-</body>
-</html>`);
-});
-
-// ==========================================
-// 2. Waitlist 与管理员查看接口
-// ==========================================
 app.post("/v1/waitlist", async (c) => {
   const { email, current_provider } = await c.req.json<{ email?: string; current_provider?: string }>();
   if (!email || !email.includes("@")) return c.json({ ok: false, error: "Valid email required" }, 400);
@@ -181,9 +80,6 @@ app.get("/v1/admin/waitlist", async (c) => {
   return c.json({ ok: true, count: rows.results.length, waitlist: rows.results });
 });
 
-// ==========================================
-// 3. 创建商户（若设置了 ADMIN_SECRET 则需鉴权，防公网刷库）
-// ==========================================
 app.post("/v1/bootstrap/demo", async (c) => {
   if (c.env.ADMIN_SECRET && c.req.header("X-Admin-Secret") !== c.env.ADMIN_SECRET) {
     return c.json({ ok: false, error: "ADMIN_SECRET_REQUIRED" }, 401);
@@ -210,11 +106,6 @@ app.post("/v1/bootstrap/demo", async (c) => {
   return c.json({ tenant_id: tenantId, product_id: productId, api_key: rawApiKey, signing_public_key: publicKey, demo_license_key: demoLicenseKey });
 });
 
-// ==========================================
-// 4. 商户管理接口（需 Bearer API Key）
-// ==========================================
-
-// 4.1 绑定 BYO 支付商 Webhook Secret（如 Stripe whsec_...）
 app.post("/v1/manage/providers", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const { provider, webhook_secret } = await c.req.json<{ provider?: string; webhook_secret?: string }>();
@@ -232,7 +123,6 @@ app.post("/v1/manage/providers", requireTenantAuth, async (c) => {
   });
 });
 
-// 4.2 Lemon Squeezy 批量无损导入（直接对接 tools/ls-exporter.mjs 导出的 JSON）
 app.post("/v1/migrations/lemonsqueezy", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const body = await c.req.json<{ product_id?: string; keys?: any[] }>();
@@ -253,7 +143,6 @@ app.post("/v1/migrations/lemonsqueezy", requireTenantAuth, async (c) => {
 
   for (const item of body.keys) {
     if (!item.license_key) continue;
-    // Lemon Squeezy 的 'inactive' 仅表示尚未激活过设备，本质仍属于可用状态
     const status = item.status === "disabled" ? "revoked" : item.status === "expired" ? "expired" : "active";
     const expiresAt = item.expires_at ? Math.floor(new Date(item.expires_at).getTime() / 1000) : null;
     const instances = Array.isArray(item.instances) ? item.instances : [];
@@ -297,7 +186,6 @@ app.post("/v1/migrations/lemonsqueezy", requireTenantAuth, async (c) => {
   return c.json({ ok: true, imported_keys: importedKeys, imported_instances: importedInstances });
 });
 
-// 4.3 商户查看自己的授权与交付日志
 app.get("/v1/manage/entitlements", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const rows = await c.env.DB.prepare(
@@ -307,9 +195,6 @@ app.get("/v1/manage/entitlements", requireTenantAuth, async (c) => {
   return c.json({ ok: true, entitlements: rows.results });
 });
 
-// ==========================================
-// 5. BYO 支付 Webhook 统一入口
-// ==========================================
 app.post("/v1/webhooks/stripe/:tenant_id", async (c) => {
   const tenantId = c.req.param("tenant_id");
   const rawBody = await c.req.text();
@@ -318,9 +203,6 @@ app.post("/v1/webhooks/stripe/:tenant_id", async (c) => {
   return c.json(result.body, result.status as any);
 });
 
-// ==========================================
-// 6. 客户端公开激活 / 校验 / 换机 API
-// ==========================================
 app.post("/v1/licenses/activate", async (c) => {
   const body = await c.req.json<{ tenant_id?: string; license_key?: string; device_uuid?: string; device_name?: string; app_version?: string }>();
   if (!body.tenant_id || !body.license_key || !body.device_uuid) {
