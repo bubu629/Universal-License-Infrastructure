@@ -494,11 +494,20 @@ machubRoutes.post("/nodes/:id/command", requireTenantAuth, async (c) => {
     }, 423);
   }
 
+  const sshRow = await c.env.DB.prepare(
+    `SELECT ssh_user FROM machub_node_ssh WHERE node_id = ? LIMIT 1`
+  ).bind(target.id).first<any>();
+  const enrichedPayload = {
+    ...(body.payload || {}),
+    worker_ip: target.tailscale_ip || null,
+    worker_hostname: target.hostname || null,
+    worker_ssh_user: sshRow?.ssh_user || null,
+  };
   const cmdId = `cmd_${crypto.randomUUID().slice(0, 8)}`;
   await c.env.DB.prepare(
     `INSERT INTO machub_commands (id, cluster_id, control_node_id, target_node_id, action, payload)
      VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(cmdId, target.cluster_id, ctrl.id, target.id, action, JSON.stringify(body.payload || {})).run();
+  ).bind(cmdId, target.cluster_id, ctrl.id, target.id, action, JSON.stringify(enrichedPayload)).run();
 
   return c.json({
     ok: true,
@@ -540,18 +549,56 @@ machubRoutes.post("/commands/:id/ack", async (c) => {
     `UPDATE machub_commands SET status = ?, result = ?, completed_at = ? WHERE id = ?`
   ).bind(finalStatus, JSON.stringify(body.result || {}), now, cmdId).run();
 
-  if (finalStatus === "completed") {
-    let payload: any = {};
-    try { payload = JSON.parse(cmd.payload || "{}"); } catch {}
-    if (cmd.action === "provision_lease" && payload.lease_id) {
-      await c.env.DB.prepare(
-        `UPDATE machub_leases SET status = 'active', remote_endpoint = COALESCE(?, remote_endpoint), updated_at = ? WHERE id = ?`
-      ).bind(body.remote_endpoint || null, now, payload.lease_id).run();
-    } else if (cmd.action === "reclaim_lease" && payload.lease_id) {
-      await c.env.DB.prepare(
-        `UPDATE machub_leases SET status = 'reclaimed', updated_at = ? WHERE id = ?`
-      ).bind(now, payload.lease_id).run();
+  let payload: any = {};
+  try { payload = JSON.parse(cmd.payload || "{}"); } catch {}
+  const resObj = (body.result && typeof body.result === "object") ? body.result : {};
+  const leaseIdFromCmd = payload.lease_id || resObj.lease_id || null;
+
+  if (finalStatus === "completed" && leaseIdFromCmd) {
+    if (cmd.action === "provision_lease") {
+      const endpoint = body.remote_endpoint || resObj.remote_endpoint || null;
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE machub_leases SET status = 'active', remote_endpoint = COALESCE(?, remote_endpoint), updated_at = ? WHERE id = ?`
+        ).bind(endpoint, now, leaseIdFromCmd),
+        c.env.DB.prepare(
+          `UPDATE machub_lease_portals
+           SET mac_username = COALESCE(?, mac_username),
+               mac_password = COALESCE(?, mac_password),
+               remote_endpoint = COALESCE(?, remote_endpoint),
+               ssh_cmd = COALESCE(?, ssh_cmd),
+               vnc_url = COALESCE(?, vnc_url),
+               provision_note = COALESCE(?, provision_note),
+               updated_at = ?
+           WHERE lease_id = ?`
+        ).bind(
+          resObj.mac_username || null,
+          resObj.mac_password || null,
+          endpoint,
+          resObj.ssh_cmd || null,
+          resObj.vnc_url || null,
+          resObj.message || null,
+          now,
+          leaseIdFromCmd
+        ),
+      ]);
+    } else if (cmd.action === "reclaim_lease") {
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE machub_leases SET status = 'reclaimed', updated_at = ? WHERE id = ?`
+        ).bind(now, leaseIdFromCmd),
+        c.env.DB.prepare(
+          `UPDATE machub_lease_portals
+           SET mac_password = NULL, ssh_cmd = NULL, provision_note = 'Lease reclaimed and user account purged.', updated_at = ?
+           WHERE lease_id = ?`
+        ).bind(now, leaseIdFromCmd),
+      ]);
     }
+  } else if (finalStatus === "failed" && cmd.action === "provision_lease" && leaseIdFromCmd) {
+    const errNote = String(resObj.message || "Provisioning failed on Control Host. Check /var/log/machub-agent.log.").slice(0, 400);
+    await c.env.DB.prepare(
+      `UPDATE machub_lease_portals SET provision_note = ?, updated_at = ? WHERE lease_id = ?`
+    ).bind(errNote, now, leaseIdFromCmd).run();
   }
 
   return c.json({ ok: true, command_id: cmdId, status: finalStatus });
@@ -588,8 +635,12 @@ machubRoutes.get("/clusters/:id/fleet", requireTenantAuth, async (c) => {
        FROM machub_nodes WHERE cluster_id = ? ORDER BY role ASC, created_at ASC`
     ).bind(clusterId).all<any>(),
     c.env.DB.prepare(
-      `SELECT id, node_id, customer_email, plan_tier, remote_endpoint, status, expires_at, created_at
-       FROM machub_leases WHERE cluster_id = ? ORDER BY created_at DESC LIMIT 20`
+      `SELECT l.id, l.node_id, l.customer_email, l.plan_tier, l.remote_endpoint, l.status, l.expires_at, l.created_at,
+              p.portal_token, p.mac_username,
+              CASE WHEN p.mac_username IS NOT NULL AND p.mac_password IS NOT NULL THEN 1 ELSE 0 END AS credentials_ready
+       FROM machub_leases l
+       LEFT JOIN machub_lease_portals p ON p.lease_id = l.id
+       WHERE l.cluster_id = ? ORDER BY l.created_at DESC LIMIT 20`
     ).bind(clusterId).all<any>(),
     c.env.DB.prepare(
       `SELECT id, target_node_id, action, status, result, created_at, completed_at
@@ -606,7 +657,11 @@ machubRoutes.get("/clusters/:id/fleet", requireTenantAuth, async (c) => {
     cluster,
     control_host_online: controlOnline,
     nodes: nodes.results || [],
-    leases: leases.results || [],
+    leases: (leases.results || []).map((l: any) => ({
+      ...l,
+      credentials_ready: Boolean(l.credentials_ready),
+      portal_url: l.portal_token ? `https://machub.aiptv.io/my/${l.portal_token}` : null,
+    })),
     commands: commands.results || [],
   });
 });
@@ -644,7 +699,7 @@ machubRoutes.post("/leases", requireTenantAuth, async (c) => {
   }
 
   const worker = await c.env.DB.prepare(
-    `SELECT id, role FROM machub_nodes WHERE id = ? AND cluster_id = ?`
+    `SELECT id, role, hostname, tailscale_ip FROM machub_nodes WHERE id = ? AND cluster_id = ?`
   ).bind(body.node_id, body.cluster_id).first<any>();
   if (!worker || worker.role !== "worker") {
     return c.json({ ok: false, error: "WORKER_NODE_NOT_FOUND" }, 404);
@@ -657,19 +712,45 @@ machubRoutes.post("/leases", requireTenantAuth, async (c) => {
     return c.json({ ok: false, error: "NODE_ALREADY_LEASED", active_lease_id: existingLease.id }, 409);
   }
 
+  const sshRow = await c.env.DB.prepare(
+    `SELECT ssh_user FROM machub_node_ssh WHERE node_id = ? LIMIT 1`
+  ).bind(body.node_id).first<any>();
+
   const leaseId = `lse_${crypto.randomUUID().slice(0, 8)}`;
   const cmdId = `cmd_${crypto.randomUUID().slice(0, 8)}`;
+  const portalToken = `mlp_${crypto.randomUUID().replace(/-/g, "")}`;
+  const portalUrl = `https://machub.aiptv.io/my/${portalToken}`;
+  const macUsername = `rent_${leaseId.slice(4)}`;
+  const customerEmail = body.customer_email.trim().toLowerCase();
   const expiresAt = now + Math.max(1, Number(body.duration_days) || 30) * 86400;
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO machub_leases (id, cluster_id, node_id, customer_email, plan_tier, status, expires_at)
-       VALUES (?, ?, ?, ?, ?, 'provisioning', ?)`
-    ).bind(leaseId, body.cluster_id, body.node_id, body.customer_email.trim().toLowerCase(), body.plan_tier || "monthly", expiresAt),
+      `INSERT INTO machub_leases (id, cluster_id, node_id, customer_email, plan_tier, remote_endpoint, status, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'provisioning', ?)`
+    ).bind(leaseId, body.cluster_id, body.node_id, customerEmail, body.plan_tier || "monthly", worker.tailscale_ip || null, expiresAt),
+    c.env.DB.prepare(
+      `INSERT INTO machub_lease_portals (lease_id, portal_token, tenant_id, cluster_id, node_id, customer_email, mac_username, remote_endpoint, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(leaseId, portalToken, tenant.id, body.cluster_id, body.node_id, customerEmail, macUsername, worker.tailscale_ip || null, now, now),
     c.env.DB.prepare(
       `INSERT INTO machub_commands (id, cluster_id, control_node_id, target_node_id, action, payload)
        VALUES (?, ?, ?, ?, 'provision_lease', ?)`
-    ).bind(cmdId, body.cluster_id, ctrl.id, body.node_id, JSON.stringify({ lease_id: leaseId, customer_email: body.customer_email })),
+    ).bind(
+      cmdId,
+      body.cluster_id,
+      ctrl.id,
+      body.node_id,
+      JSON.stringify({
+        lease_id: leaseId,
+        customer_email: customerEmail,
+        mac_username: macUsername,
+        worker_ip: worker.tailscale_ip || null,
+        worker_hostname: worker.hostname || null,
+        worker_ssh_user: sshRow?.ssh_user || null,
+        portal_url: portalUrl,
+      })
+    ),
   ]);
 
   return c.json({
@@ -677,6 +758,9 @@ machubRoutes.post("/leases", requireTenantAuth, async (c) => {
     lease_id: leaseId,
     command_id: cmdId,
     status: "provisioning",
+    mac_username: macUsername,
+    portal_token: portalToken,
+    portal_url: portalUrl,
     dispatched_via_control_host: ctrl.id,
     expires_at: expiresAt,
   });
@@ -709,13 +793,30 @@ machubRoutes.post("/leases/:id/reclaim", requireTenantAuth, async (c) => {
     }, 423);
   }
 
+  const [workerNode, sshRow, portalRow] = await Promise.all([
+    c.env.DB.prepare(`SELECT hostname, tailscale_ip FROM machub_nodes WHERE id = ? LIMIT 1`).bind(lease.node_id).first<any>(),
+    c.env.DB.prepare(`SELECT ssh_user FROM machub_node_ssh WHERE node_id = ? LIMIT 1`).bind(lease.node_id).first<any>(),
+    c.env.DB.prepare(`SELECT mac_username FROM machub_lease_portals WHERE lease_id = ? LIMIT 1`).bind(leaseId).first<any>(),
+  ]);
   const cmdId = `cmd_${crypto.randomUUID().slice(0, 8)}`;
   await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE machub_leases SET status = 'reclaiming', updated_at = ? WHERE id = ?`).bind(now, leaseId),
     c.env.DB.prepare(
       `INSERT INTO machub_commands (id, cluster_id, control_node_id, target_node_id, action, payload)
        VALUES (?, ?, ?, ?, 'reclaim_lease', ?)`
-    ).bind(cmdId, lease.cluster_id, lease.control_host_id, lease.node_id, JSON.stringify({ lease_id: leaseId })),
+    ).bind(
+      cmdId,
+      lease.cluster_id,
+      lease.control_host_id,
+      lease.node_id,
+      JSON.stringify({
+        lease_id: leaseId,
+        worker_ip: workerNode?.tailscale_ip || lease.remote_endpoint || null,
+        worker_hostname: workerNode?.hostname || null,
+        worker_ssh_user: sshRow?.ssh_user || null,
+        mac_username: portalRow?.mac_username || null,
+      })
+    ),
   ]);
 
   return c.json({ ok: true, lease_id: leaseId, command_id: cmdId, status: "reclaiming" });

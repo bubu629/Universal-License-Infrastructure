@@ -579,8 +579,11 @@ export function renderMacHubConsolePage(): string {
           lHtml += '<div class="row-card">'
             + '<div class="row-top"><div><strong>' + esc(le.customer_email) + '</strong> <code>' + esc(le.id) + '</code> → <code>' + esc(le.node_id) + '</code></div>'
             + '<span class="badge ' + lsCls + '">' + esc(le.status) + '</span></div>'
-            + '<div class="row-meta">Plan: ' + esc(le.plan_tier) + ' · Expires: ' + fmtDate(le.expires_at) + ' · Endpoint: <code>' + esc(le.remote_endpoint || "awaiting Control Host ACK") + '</code></div>'
+            + '<div class="row-meta">Plan: ' + esc(le.plan_tier) + ' · Expires: ' + fmtDate(le.expires_at) + ' · User: <code>' + esc(le.mac_username || "auto") + '</code> · Endpoint: <code>' + esc(le.remote_endpoint || "awaiting Control Host ACK") + '</code>'
+            + (le.credentials_ready ? ' · <span style="color:#34d399;font-weight:600;">Credentials Ready</span>' : '') + '</div>'
             + '<div class="row-actions">'
+            + (le.portal_url ? ('<a class="btn btn-primary btn-sm" href="' + esc(le.portal_url) + '" target="_blank" rel="noopener">Open Customer Portal</a>'
+              + '<button type="button" class="btn btn-secondary btn-sm" onclick="copyText(\\'' + esc(le.portal_url) + '\\', \\'Customer Portal link copied\\')">Copy Portal Link</button>') : '')
             + '<button type="button" class="btn btn-green btn-sm" onclick="copyHandoff(\\'' + esc(le.id) + '\\')">Copy Customer Handoff</button>'
             + (canReclaim ? ('<button type="button" class="btn btn-danger btn-sm" onclick="reclaimLease(\\'' + esc(le.id) + '\\')">Reclaim & Wipe</button>') : '')
             + '</div></div>';
@@ -688,7 +691,11 @@ export function renderMacHubConsolePage(): string {
         duration_days: Number(days) || 30
       });
       if (!r.ok) return showToast("Blocked (" + r.status + "): " + (r.data.message || r.data.error));
-      showToast("Lease queued (" + r.data.lease_id + "). Control Host will pick it up within 30s.");
+      if (r.data.portal_url) {
+        copyText(r.data.portal_url, "Lease queued (" + r.data.lease_id + ") & Customer Portal URL copied!");
+      } else {
+        showToast("Lease queued (" + r.data.lease_id + "). Control Host will pick it up within 30s.");
+      }
       await loadAll();
     }
 
@@ -714,30 +721,26 @@ export function renderMacHubConsolePage(): string {
     function copyHandoff(leaseId) {
       var f = state.fleet || {};
       var leases = f.leases || [];
-      var cmds = f.commands || [];
+      var nodes = f.nodes || [];
       var le = null;
       for (var i = 0; i < leases.length; i++) {
         if (leases[i].id === leaseId) { le = leases[i]; break; }
       }
-      if (!le) return;
-      var creds = null;
-      for (var j = 0; j < cmds.length; j++) {
-        if (cmds[j].target_node_id === le.node_id && cmds[j].status === "completed" && cmds[j].result) {
-          try {
-            var parsed = JSON.parse(cmds[j].result);
-            if (parsed.vnc_password || parsed.ssh_user) { creds = parsed; break; }
-          } catch (e) {}
-        }
+      if (!le) return showToast("Lease not found");
+      var nd = null;
+      for (var j = 0; j < nodes.length; j++) {
+        if (nodes[j].id === le.node_id) { nd = nodes[j]; break; }
       }
       var lines = [
-        "Your Dedicated Mac mini is Ready!",
-        "Lease ID: " + le.id,
-        "Remote VNC Endpoint: " + (le.remote_endpoint || "Pending"),
-        "Expires: " + fmtDate(le.expires_at)
+        "Your Dedicated Mac mini is Ready (MacHub)",
+        "----------------------------------------",
+        "Customer: " + le.customer_email,
+        "Hardware: " + (nd ? (nd.chip_model + " · " + nd.ram_gb + "GB RAM · " + nd.storage_gb + "GB SSD") : le.node_id),
+        "Status: " + le.status.toUpperCase() + " · Expires: " + fmtDate(le.expires_at),
+        le.portal_url ? ("Delivery Portal (Credentials + Self-Service Reboot): " + le.portal_url) : ("Endpoint: " + (le.remote_endpoint || "Pending")),
+        "Tip: Open the Delivery Portal link above to copy your SSH/VNC credentials or reboot your Mac mini anytime."
       ];
-      if (creds && creds.ssh_user) lines.push("Username: " + creds.ssh_user);
-      if (creds && creds.vnc_password) lines.push("Temporary Password / VNC: " + creds.vnc_password);
-      copyText(lines.join(NL), "Customer handoff credentials copied");
+      copyText(lines.join("\\n"), "Customer handoff package copied");
     }
 
     async function loadFoundingBadge() {

@@ -5,6 +5,7 @@ import { renderLandingPage } from "./landing";
 import { renderHubPage } from "./hub";
 import { agentRoutes, renderAgentLandingPage } from "./agents";
 import { machubBootstrapRoutes } from "./machub_bootstrap";
+import { machubPortalApiRoutes, renderCustomerPortalPage } from "./machub_portal";
 import { machubRoutes, renderMacHubPage } from "./machub";
 import { renderMacHubConsolePage } from "./machub_console";
 import { injectBilingualSupport } from "./i18n";
@@ -93,6 +94,8 @@ app.get("/", (c) => {
 
 app.route("/v1/agents", agentRoutes);
 app.route("/v1/machub/bootstrap", machubBootstrapRoutes);
+app.route("/v1/machub/portal", machubPortalApiRoutes);
+app.get("/my/:token", (c) => c.html(renderCustomerPortalPage(c.req.param("token"))));
 app.route("/v1/machub", machubRoutes);
 app.route("/v1/feedback", feedbackRoutes);
 app.route("/v1/ai", geminiRoutes);
