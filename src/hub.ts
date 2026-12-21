@@ -381,7 +381,7 @@ export function renderHubPage(): string {
 
         <div class="grid-3">
           <div class="card highlight-agent">
-            <div><span class="status-tag tag-preview">Next Release</span></div>
+            <div><span class="status-tag tag-live">● Live Production</span></div>
             <h3>Agent Commerce Infrastructure</h3>
             <div class="card-domain">agents.aiptv.io &middot; Live Preview</div>
             <p>
@@ -399,7 +399,7 @@ export function renderHubPage(): string {
           </div>
 
         <div class="card highlight-agent">
-          <div><span class="status-tag tag-preview">Live Sandbox</span></div>
+          <div><span class="status-tag tag-live">● Live Production</span></div>
           <h3>MacHub Fleet Control</h3>
           <div class="card-domain">machub.aiptv.io · Multi-Mac mini Orchestration</div>
           <p>

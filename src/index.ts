@@ -8,6 +8,7 @@ import { machubRoutes, renderMacHubPage } from "./machub";
 import { renderMacHubConsolePage } from "./machub_console";
 import { injectBilingualSupport } from "./i18n";
 import { feedbackRoutes } from "./feedback";
+import { prodRoutes, handlePlatformStripeWebhook, renderKeysConsolePage, renderAgentsConsolePage, renderAdminConsolePage } from "./prod_suite";
 
 type Bindings = {
   DB: D1Database;
@@ -91,7 +92,16 @@ app.get("/", (c) => {
 app.route("/v1/agents", agentRoutes);
 app.route("/v1/machub", machubRoutes);
 app.route("/v1/feedback", feedbackRoutes);
-app.get("/console", (c) => c.html(renderMacHubConsolePage()));
+app.get("/console", (c) => {
+  const host = (c.req.header("host") || "").toLowerCase();
+  if (host.startsWith("keys.")) return c.html(renderKeysConsolePage());
+  if (host.startsWith("agents.")) return c.html(renderAgentsConsolePage());
+  if (host.startsWith("machub.")) return c.html(renderMacHubConsolePage());
+  return c.html(renderKeysConsolePage());
+});
+app.get("/admin", (c) => c.html(renderAdminConsolePage()));
+app.route("/v1/prod", prodRoutes);
+app.post("/v1/webhooks/platform/stripe", handlePlatformStripeWebhook);
 
 app.post("/v1/waitlist", async (c) => {
   const { email, current_provider } = await c.req.json<{ email?: string; current_provider?: string }>();

@@ -33,6 +33,22 @@ const WIDGET_DATA = {
       zh: { name: "MacHub 机群 (machub)", desc: "多台 Mac mini 租赁编排、控制主机准入与在线沙盒" },
     },
     {
+      key: "keys-console",
+      host: "keys.aiptv.io",
+      path: "/console",
+      url: "https://keys.aiptv.io/console",
+      en: { name: "Keys Production Console", desc: "Mint & revoke licenses, devices, Ed25519 & Stripe" },
+      zh: { name: "授权生产控制台 (Keys)", desc: "签发/吊销许可证、管理设备、Ed25519 公钥与 Stripe" },
+    },
+    {
+      key: "agents-console",
+      host: "agents.aiptv.io",
+      path: "/console",
+      url: "https://agents.aiptv.io/console",
+      en: { name: "Agents Production Console", desc: "Issue AI agent wallets, top-ups, kill switch & logs" },
+      zh: { name: "智能体生产控制台 (Agents)", desc: "签发智能体凭证、预算充值、熔断开关与审计流水" },
+    },
+    {
       key: "console",
       host: "machub.aiptv.io",
       path: "/console",
@@ -113,6 +129,42 @@ const WIDGET_DATA = {
           "按沙盒步骤 1–3 体验「未绑定控制主机时禁止纳管工作机（HTTP 412）」服务端强校验。",
           "完成控制主机心跳上线（步骤 4）、纳管 M4 工作机（步骤 5），并依次测试租约分配、回执、回收与 180 秒离线锁单（423）。",
           "生产接入请点击顶部「运营控制台」进入 /console，使用 uli_live_ 密钥登录并在管理员 Mac mini 上安装 launchd 守护进程。",
+        ],
+      },
+    },
+    "keys-console": {
+      en: {
+        title: "Quick Guide — Keys Production Console",
+        steps: [
+          "Sign in with your unified uli_live_... API key.",
+          "Copy your Ed25519 Public Key for offline client verification and bind your Stripe whsec_ secret.",
+          "Create products, mint production license keys (with optional buyer email delivery), and manage active devices.",
+        ],
+      },
+      zh: {
+        title: "使用指南 — 授权生产控制台 (Keys)",
+        steps: [
+          "使用您的统一 uli_live_... 生产密钥登录控制台。",
+          "复制 Ed25519 公钥集成到客户端离线验签，并绑定您自己的 Stripe whsec_ 回调密钥。",
+          "创建软件产品、一键签发/吊销正式许可证，并随时远程解绑客户激活设备。",
+        ],
+      },
+    },
+    "agents-console": {
+      en: {
+        title: "Quick Guide — Agent Commerce Console",
+        steps: [
+          "Sign in with your unified uli_live_... API key.",
+          "Issue scoped AI Agent credentials with call and spending limits, then pass the agt_ token to /v1/agents/authorize.",
+          "Top up budgets anytime, trigger the instant Kill Switch if an agent misbehaves, and inspect real-time metering logs.",
+        ],
+      },
+      zh: {
+        title: "使用指南 — 智能体生产控制台 (Agents)",
+        steps: [
+          "使用您的统一 uli_live_... 生产密钥登录控制台。",
+          "为 AI 智能体签发带权限范围、调用上限与预算限额的凭证，并接入 /v1/agents/authorize 实时鉴权。",
+          "随时在线充值预算、对异常智能体一键熔断或恢复，并查看完整调用审计流水。",
         ],
       },
     },
@@ -256,6 +308,8 @@ const WIDGET_JS = `
     var p = (location.pathname || "/").toLowerCase();
     if (h.indexOf("machub.") === 0 && p.indexOf("/console") === 0) return "console";
     if (h.indexOf("machub.") === 0) return "machub";
+    if (h.indexOf("keys.") === 0 && p.indexOf("/console") === 0) return "keys-console";
+    if (h.indexOf("agents.") === 0 && p.indexOf("/console") === 0) return "agents-console";
     if (h.indexOf("keys.") === 0) return "keys";
     if (h.indexOf("agents.") === 0) return "agents";
     return "hub";

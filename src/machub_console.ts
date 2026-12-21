@@ -70,6 +70,11 @@ export function renderMacHubConsolePage(): string {
   <header class="topbar">
     <div class="topbar-inner">
       <a href="/" class="brand"><span class="mark">M</span><span>MacHub Operator Console</span></a>
+      <div style="display:flex;gap:8px;align-items:center;font-size:12px;">
+        <a href="https://keys.aiptv.io/console" style="color:var(--muted);">Keys Console</a>
+        <a href="https://agents.aiptv.io/console" style="color:var(--muted);">Agents Console</a>
+        <a href="https://machub.aiptv.io/console" style="color:#60a5fa;font-weight:700;">MacHub Console</a>
+      </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span id="nav-tenant" style="font-size:12.5px;color:var(--muted);"></span>
         <label id="nav-auto-wrap" class="hidden" style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:5px;cursor:pointer;">
