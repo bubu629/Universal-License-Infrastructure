@@ -10,8 +10,8 @@ export interface PlanLimits {
 
 export const FOUNDING_CAP = 100;
 export const STRIPE_FOUNDING_URL = "https://buy.stripe.com/5kQ28r8U10vSdyy2qFdwc0G";
-export const STRIPE_PRO_URL = "https://buy.stripe.com/9B69ATeela6s522ghvdwc0H";
-export const STRIPE_ENTERPRISE_URL = "https://buy.stripe.com/eVq00j0nv0vS3XYfdrdwc0I";
+export const STRIPE_PRO_URL = "https://buy.stripe.com/14A3cv3zH1zWfGG8P3dwc0J";
+export const STRIPE_ENTERPRISE_URL = "https://buy.stripe.com/4gMbJ19Y52E00LM7KZdwc0K";
 
 export const PLAN_META: Record<PlanKey, { label: string; unlimited: boolean; limits: PlanLimits }> = {
   founding: {

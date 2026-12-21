@@ -116,8 +116,8 @@ export function renderMacHubConsolePage(): string {
       <div id="mh-quota-bar" class="banner banner-ok hidden" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
         <span id="mh-quota-text"></span>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <a id="mh-up-pro" href="https://buy.stripe.com/9B69ATeela6s522ghvdwc0H" target="_blank" rel="noopener" class="btn btn-primary btn-sm hidden">Upgrade Pro →</a>
-          <a id="mh-up-ent" href="https://buy.stripe.com/eVq00j0nv0vS3XYfdrdwc0I" target="_blank" rel="noopener" class="btn btn-amber btn-sm hidden">Upgrade Enterprise →</a>
+          <a id="mh-up-pro" href="https://buy.stripe.com/14A3cv3zH1zWfGG8P3dwc0J" target="_blank" rel="noopener" class="btn btn-primary btn-sm hidden">Upgrade Pro →</a>
+          <a id="mh-up-ent" href="https://buy.stripe.com/4gMbJ19Y52E00LM7KZdwc0K" target="_blank" rel="noopener" class="btn btn-amber btn-sm hidden">Upgrade Enterprise →</a>
         </div>
       </div>
         <div class="kpi"><div class="kpi-label">Control Hosts Online</div><div class="kpi-val" id="kpi-ctrl" style="color:#34d399;">0</div></div>

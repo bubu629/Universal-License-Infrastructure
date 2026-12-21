@@ -958,7 +958,7 @@ export function renderMacHubPage(): string {
             <li>✓ Up to 50 AI Agent wallets on agents.aiptv.io</li>
             <li>✓ Automated Stripe webhook → Lease & Key delivery</li>
           </ul>
-          <a href="https://buy.stripe.com/9B69ATeela6s522ghvdwc0H" target="_blank" rel="noopener" class="btn btn-primary">Upgrade Pro →</a>
+          <a href="https://buy.stripe.com/14A3cv3zH1zWfGG8P3dwc0J" target="_blank" rel="noopener" class="btn btn-primary">Upgrade Pro →</a>
         </div>
 
         <div class="price-card">
@@ -971,7 +971,7 @@ export function renderMacHubPage(): string {
             <li>✓ Custom MDM / Tart VM wipe hooks & Telegram alerts</li>
             <li>✓ Priority engineering onboarding</li>
           </ul>
-          <a href="https://buy.stripe.com/eVq00j0nv0vS3XYfdrdwc0I" target="_blank" rel="noopener" class="btn btn-secondary">Go Enterprise →</a>
+          <a href="https://buy.stripe.com/4gMbJ19Y52E00LM7KZdwc0K" target="_blank" rel="noopener" class="btn btn-secondary">Go Enterprise →</a>
         </div>
       </div>
     </section>
