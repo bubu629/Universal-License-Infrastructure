@@ -222,7 +222,7 @@ app.post("/v1/licenses/playground/init", async (c) => {
     await c.env.DB.batch([
       c.env.DB.prepare(
         `INSERT OR IGNORE INTO tenants (id, name, email, api_key_hash, signing_public_key, signing_private_key)
-         VALUES ('ten_lic_playground', 'License Playground', 'playground@aiptv.io', 'disabled_lic_playground_hash', ?, ?)`
+         VALUES ('ten_lic_playground', 'License Playground', 'lic-playground@aiptv.io', 'disabled_lic_playground_hash', ?, ?)`
       ).bind(publicKey, privateKey),
       c.env.DB.prepare(
         `INSERT OR IGNORE INTO products (id, tenant_id, name, max_activations)
