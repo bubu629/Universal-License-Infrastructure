@@ -5,6 +5,7 @@ import { renderLandingPage } from "./landing";
 import { renderHubPage } from "./hub";
 import { agentRoutes, renderAgentLandingPage } from "./agents";
 import { machubRoutes, renderMacHubPage } from "./machub";
+import { renderMacHubConsolePage } from "./machub_console";
 
 type Bindings = {
   DB: D1Database;
@@ -74,6 +75,7 @@ app.get("/", (c) => {
 
 app.route("/v1/agents", agentRoutes);
 app.route("/v1/machub", machubRoutes);
+app.get("/console", (c) => c.html(renderMacHubConsolePage()));
 
 app.post("/v1/waitlist", async (c) => {
   const { email, current_provider } = await c.req.json<{ email?: string; current_provider?: string }>();

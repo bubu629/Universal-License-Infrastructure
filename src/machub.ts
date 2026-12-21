@@ -3,6 +3,9 @@ import { Hono } from "hono";
 type MacHubBindings = {
   DB: D1Database;
   CACHE?: KVNamespace;
+  ADMIN_SECRET?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM?: string;
 };
 
 type MacHubVariables = {
@@ -79,6 +82,17 @@ async function sha256Hex(input: string): Promise<string> {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function toBase64Url(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function generateEd25519KeyPair() {
+  const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const pub = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
+  const priv = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+  return { publicKey: toBase64Url(pub), privateKey: toBase64Url(priv) };
+}
+
 async function requireTenantAuth(c: any, next: any) {
   const auth = c.req.header("Authorization") || "";
   if (!auth.startsWith("Bearer ")) {
@@ -134,6 +148,126 @@ machubRoutes.post("/playground/simulate-offline", async (c) => {
   ).bind(staleTime, clusterId, PLAYGROUND_TENANT_ID).run();
 
   return c.json({ ok: true, simulated_offline: Boolean(res.meta.changes), last_heartbeat_at: staleTime });
+});
+
+// 0.5 运营方身份自检（供 /console 登录校验）
+machubRoutes.get("/me", requireTenantAuth, async (c) => {
+  const tenant = c.get("tenant");
+  return c.json({ ok: true, tenant });
+});
+
+// 0.6 一键开通付费服务商租户（生成 uli_live_ 密钥、可选预建首机柜并经 Resend 发欢迎邮件）
+machubRoutes.post("/admin/operators", async (c) => {
+  if (!c.env.ADMIN_SECRET || c.req.header("X-Admin-Secret") !== c.env.ADMIN_SECRET) {
+    return c.json({ ok: false, error: "UNAUTHORIZED" }, 401);
+  }
+  const body = await c.req.json<{
+    name?: string;
+    email?: string;
+    plan?: string;
+    cluster_name?: string;
+    region?: string;
+    send_email?: boolean;
+  }>().catch(() => ({} as any));
+
+  const name = (body.name || "").trim();
+  const email = (body.email || "").trim().toLowerCase();
+  if (!name || !email || !email.includes("@")) {
+    return c.json({ ok: false, error: "Valid name and email are required" }, 400);
+  }
+
+  const rawApiKey = `uli_live_${crypto.randomUUID().replace(/-/g, "")}${crypto.randomUUID().slice(0, 8)}`;
+  const apiKeyHash = await sha256Hex(rawApiKey);
+  const plan = (body.plan || "pro").trim();
+
+  let existing = await c.env.DB.prepare(`SELECT id FROM tenants WHERE email = ?`).bind(email).first<{ id: string }>();
+  let tenantId = existing?.id || `ten_${crypto.randomUUID().slice(0, 8)}`;
+
+  if (existing) {
+    await c.env.DB.prepare(
+      `UPDATE tenants SET name = ?, api_key_hash = ?, plan = ? WHERE id = ?`
+    ).bind(name, apiKeyHash, plan, tenantId).run();
+  } else {
+    const { publicKey, privateKey } = await generateEd25519KeyPair();
+    await c.env.DB.prepare(
+      `INSERT INTO tenants (id, name, email, api_key_hash, signing_public_key, signing_private_key, plan)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(tenantId, name, email, apiKeyHash, publicKey, privateKey, plan).run();
+  }
+
+  let clusterId: string | null = null;
+  if (body.cluster_name && body.cluster_name.trim()) {
+    clusterId = `cls_${crypto.randomUUID().slice(0, 8)}`;
+    await c.env.DB.prepare(
+      `INSERT INTO machub_clusters (id, tenant_id, name, region, status) VALUES (?, ?, ?, ?, 'pending_control')`
+    ).bind(clusterId, tenantId, body.cluster_name.trim(), (body.region || "ca-east-sudbury").trim()).run();
+  }
+
+  let emailSent = false;
+  if (body.send_email !== false && c.env.RESEND_API_KEY) {
+    const fromAddr = c.env.RESEND_FROM || "MacHub Fleet <ops@aiptv.io>";
+    const html = [
+      `<h2>Welcome to MacHub Fleet Control, ${name}!</h2>`,
+      `<p>Your Operator account (<strong>${plan.toUpperCase()}</strong>) is ready.</p>`,
+      `<p><strong>Console URL:</strong> <a href="${MACHUB_URL}/console">${MACHUB_URL}/console</a></p>`,
+      `<p><strong>Operator API Key (save securely):</strong><br/><code>${rawApiKey}</code></p>`,
+      clusterId ? `<p><strong>Pre-created Cluster:</strong> <code>${clusterId}</code></p>` : "",
+      `<p>Next step: sign in at the console above, bind your dedicated Control Host Mac mini, and run the one-line <code>launchd</code> installer.</p>`,
+    ].join("");
+    const er = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${c.env.RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ from: fromAddr, to: [email], subject: "Your MacHub Fleet Operator Key & Console Access", html }),
+    }).catch(() => null);
+    emailSent = Boolean(er && er.ok);
+  }
+
+  return c.json({
+    ok: true,
+    tenant_id: tenantId,
+    name,
+    email,
+    plan,
+    api_key: rawApiKey,
+    cluster_id: clusterId,
+    console_url: `${MACHUB_URL}/console`,
+    email_sent: emailSent,
+  });
+});
+
+// 0.7 安全移除空闲节点（禁止删除仍有子节点的主控或处于租期中的工作机）
+machubRoutes.delete("/nodes/:id", requireTenantAuth, async (c) => {
+  const tenant = c.get("tenant");
+  const nodeId = c.req.param("id");
+  const node = await c.env.DB.prepare(
+    `SELECT * FROM machub_nodes WHERE id = ? AND tenant_id = ?`
+  ).bind(nodeId, tenant.id).first<any>();
+  if (!node) return c.json({ ok: false, error: "NODE_NOT_FOUND" }, 404);
+
+  if (node.role === "control") {
+    const wrk = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM machub_nodes WHERE cluster_id = ? AND role = 'worker'`
+    ).bind(node.cluster_id).first<{ cnt: number }>();
+    if (wrk && wrk.cnt > 0) {
+      return c.json({ ok: false, error: "REMOVE_WORKERS_FIRST" }, 409);
+    }
+    await c.env.DB.prepare(
+      `UPDATE machub_clusters SET control_host_id = NULL, status = 'pending_control', updated_at = ? WHERE id = ?`
+    ).bind(Math.floor(Date.now() / 1000), node.cluster_id).run();
+  } else {
+    const activeLease = await c.env.DB.prepare(
+      `SELECT id FROM machub_leases WHERE node_id = ? AND status IN ('provisioning', 'active', 'reclaiming') LIMIT 1`
+    ).bind(nodeId).first<any>();
+    if (activeLease) {
+      return c.json({ ok: false, error: "NODE_HAS_ACTIVE_LEASE", lease_id: activeLease.id }, 409);
+    }
+  }
+
+  await c.env.DB.prepare(`DELETE FROM machub_nodes WHERE id = ? AND tenant_id = ?`).bind(nodeId, tenant.id).run();
+  return c.json({ ok: true, deleted_node_id: nodeId });
 });
 
 // 1. 列出当前租户的所有机柜集群及节点/租约统计
@@ -271,8 +405,11 @@ machubRoutes.post("/nodes/heartbeat", async (c) => {
   let queuedCommands: any[] = [];
   if (node.role === "control") {
     const cmds = await c.env.DB.prepare(
-      `SELECT id, target_node_id, action, payload, created_at FROM machub_commands
-       WHERE control_node_id = ? AND status = 'queued' ORDER BY created_at ASC LIMIT 20`
+      `SELECT c.id, c.target_node_id, c.action, c.payload, c.created_at,
+              t.hostname AS target_hostname, t.tailscale_ip AS target_ip
+       FROM machub_commands c
+       LEFT JOIN machub_nodes t ON t.id = c.target_node_id
+       WHERE c.control_node_id = ? AND c.status = 'queued' ORDER BY c.created_at ASC LIMIT 20`
     ).bind(node.id).all();
     queuedCommands = cmds.results || [];
   }
@@ -401,8 +538,8 @@ machubRoutes.get("/clusters/:id/fleet", requireTenantAuth, async (c) => {
        FROM machub_leases WHERE cluster_id = ? ORDER BY created_at DESC LIMIT 20`
     ).bind(clusterId).all<any>(),
     c.env.DB.prepare(
-      `SELECT id, target_node_id, action, status, created_at, completed_at
-       FROM machub_commands WHERE cluster_id = ? ORDER BY created_at DESC LIMIT 20`
+      `SELECT id, target_node_id, action, status, result, created_at, completed_at
+       FROM machub_commands WHERE cluster_id = ? ORDER BY created_at DESC LIMIT 25`
     ).bind(clusterId).all<any>(),
   ]);
 
@@ -640,7 +777,7 @@ export function renderMacHubPage(): string {
         <a href="${AGENTS_URL}">agents.aiptv.io</a>
       </nav>
       <div style="display:flex;gap:8px;">
-        <a href="#onboarding" class="btn btn-secondary">Operator Key</a>
+        <a href="/console" class="btn btn-green">Operator Console</a>
         <a href="${STRIPE_FOUNDING_URL}" target="_blank" rel="noopener" class="btn btn-primary">Founding $99</a>
       </div>
     </div>
