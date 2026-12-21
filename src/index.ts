@@ -7,6 +7,7 @@ import { agentRoutes, renderAgentLandingPage } from "./agents";
 import { machubRoutes, renderMacHubPage } from "./machub";
 import { renderMacHubConsolePage } from "./machub_console";
 import { injectBilingualSupport } from "./i18n";
+import { feedbackRoutes } from "./feedback";
 
 type Bindings = {
   DB: D1Database;
@@ -89,6 +90,7 @@ app.get("/", (c) => {
 
 app.route("/v1/agents", agentRoutes);
 app.route("/v1/machub", machubRoutes);
+app.route("/v1/feedback", feedbackRoutes);
 app.get("/console", (c) => c.html(renderMacHubConsolePage()));
 
 app.post("/v1/waitlist", async (c) => {

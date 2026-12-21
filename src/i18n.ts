@@ -1,3 +1,5 @@
+import { PORTAL_WIDGET_SNIPPET } from "./widget";
+
 const DICT: Record<string, string> = {
   // === 全站通用导航与按钮 ===
   "Products": "产品矩阵",
@@ -432,6 +434,7 @@ const RUNTIME_SCRIPT = `
       document.title = lang === "zh" ? translateRaw(origTitle) : origTitle;
       walk(document.body, lang);
       updateToggleBtn();
+      try { window.dispatchEvent(new CustomEvent("aiptv:lang", { detail: lang })); } catch (e) {}
     } finally {
       isApplying = false;
     }
@@ -460,6 +463,9 @@ const RUNTIME_SCRIPT = `
     }
     updateToggleBtn();
   }
+
+  window.__AIPTV_GET_LANG__ = function () { return currentLang; };
+  window.__AIPTV_SET_LANG__ = applyLang;
 
   function init() {
     mountToggle();
@@ -503,8 +509,9 @@ const I18N_SNIPPET = `<script id="aiptv-i18n">${RUNTIME_SCRIPT
 
 export function injectBilingualSupport(html: string): string {
   if (!html || html.includes('id="aiptv-i18n"')) return html;
+  const payload = `${I18N_SNIPPET}\n${PORTAL_WIDGET_SNIPPET}`;
   if (html.includes("</body>")) {
-    return html.replace("</body>", `${I18N_SNIPPET}\n</body>`);
+    return html.replace("</body>", `${payload}\n</body>`);
   }
-  return html + I18N_SNIPPET;
+  return html + payload;
 }
