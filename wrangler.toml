@@ -1,0 +1,20 @@
+name = "uli-edge-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+routes = [
+  { pattern = "keys.aiptv.io", custom_domain = true }
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "uli-db"
+database_id = "c201c69b-b98f-4dbf-af0e-6baf91e18dcb"
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "68eb6fca55ce43289ca46acc6e20f0b9"
+
+[[r2_buckets]]
+binding = "ASSETS"
+bucket_name = "uli-assets"
