@@ -159,6 +159,34 @@ export function renderMacHubConsolePage(): string {
               <span id="selected-cls-badge" class="badge">--</span>
             </div>
             <div id="ctrl-body" style="color:var(--muted);font-size:13.5px;">Choose a cluster on the left to inspect its Control Host and Worker fleet.</div>
+            <div id="mh-boot-panel" style="margin-top:14px;padding:14px;border-radius:12px;border:1px solid rgba(59,130,246,0.35);background:rgba(15,23,42,0.85);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;color:#e2e8f0;">⚡ 1-Click Mac mini Installer (Zero-Config Mode)</div>
+                  <div style="font-size:12px;color:var(--muted);margin-top:2px;">Auto-detects Apple chip/RAM/disk/IP, disables sleep, installs launchd daemon &amp; connects automatically.</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input id="mh-boot-label" type="text" placeholder="Optional label (e.g. mac-m4-01)" style="width:190px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:#020617;color:#f8fafc;font-size:12.5px;" />
+                  <button type="button" class="btn btn-primary btn-sm" onclick="mhGenBootstrap('control')">⚡ Install Control Host</button>
+                  <button type="button" class="btn btn-green btn-sm" onclick="mhGenBootstrap('worker')">⚡ Install Worker Mac</button>
+                </div>
+              </div>
+              <div id="mh-boot-out" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                  <span id="mh-boot-status" style="font-size:12px;color:#34d399;font-weight:600;">Waiting for Mac mini to come online...</span>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" class="btn btn-green btn-sm" onclick="copyText(document.getElementById('mh-boot-cmd').textContent, '1-Click install command copied')">Copy Install Command</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('mh-boot-uninst').textContent, 'Uninstall command copied')">Copy Uninstall</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="mhCloseBootstrap()">Hide</button>
+                  </div>
+                </div>
+                <pre id="mh-boot-cmd" style="margin:0;padding:10px 12px;border-radius:8px;background:#020617;border:1px solid var(--border);color:#93c5fd;font-size:12px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;"></pre>
+                <div id="mh-boot-uninst" class="hidden"></div>
+                <div style="margin-top:8px;font-size:11.5px;color:var(--muted);line-height:1.5;">
+                  <strong>3 Steps on your Mac mini:</strong> 1) Open <strong>Terminal</strong> &rarr; 2) Paste the command above &amp; enter your Mac password &rarr; 3) Enable <strong>Remote Login (SSH)</strong> &amp; <strong>Screen Sharing</strong> once in <em>System Settings &rarr; General &rarr; Sharing</em>. Command expires in 30 min (single-use).
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="card" id="workers-panel">
@@ -243,6 +271,73 @@ export function renderMacHubConsolePage(): string {
 
     function hideTokenReveal() {
       document.getElementById("token-reveal").classList.add("hidden");
+    }
+
+    var mhBootWatch = { timer: null, baseCount: 0, baseCtrlOnline: false, role: "" };
+
+    function mhCloseBootstrap() {
+      var box = document.getElementById("mh-boot-out");
+      if (box) box.classList.add("hidden");
+      if (mhBootWatch.timer) { clearInterval(mhBootWatch.timer); mhBootWatch.timer = null; }
+    }
+
+    async function mhGenBootstrap(role) {
+      if (!state.selectedClusterId) {
+        showToast("Please select or create a cluster first.");
+        return;
+      }
+      var labelEl = document.getElementById("mh-boot-label");
+      var label = labelEl ? labelEl.value.trim() : "";
+      var stEl = document.getElementById("mh-boot-status");
+      var box = document.getElementById("mh-boot-out");
+      var cmdEl = document.getElementById("mh-boot-cmd");
+      var unEl = document.getElementById("mh-boot-uninst");
+
+      var curCls = null;
+      for (var i = 0; i < state.clusters.length; i++) {
+        if (state.clusters[i].id === state.selectedClusterId) { curCls = state.clusters[i]; break; }
+      }
+      mhBootWatch.baseCount = curCls ? Number(curCls.worker_count || 0) : 0;
+      mhBootWatch.baseCtrlOnline = curCls ? Boolean(curCls.control_host_online) : false;
+      mhBootWatch.role = role;
+
+      var r = await api("/v1/machub/bootstrap/token", "POST", {
+        cluster_id: state.selectedClusterId,
+        role: role,
+        label: label
+      });
+      if (!r.ok || !r.data.ok) {
+        showToast((r.data && (r.data.message || r.data.error)) || ("Failed: HTTP " + r.status));
+        return;
+      }
+      cmdEl.textContent = r.data.install_cmd;
+      unEl.textContent = r.data.uninstall_cmd;
+      stEl.style.color = "#fbbf24";
+      stEl.textContent = "Ready (" + role.toUpperCase() + ") — paste in Mac mini Terminal; auto-detecting online status every 5s...";
+      box.classList.remove("hidden");
+      copyText(r.data.install_cmd, "1-Click " + role + " command generated & copied");
+
+      if (mhBootWatch.timer) clearInterval(mhBootWatch.timer);
+      var tries = 0;
+      mhBootWatch.timer = setInterval(async function () {
+        tries++;
+        if (tries > 60) { clearInterval(mhBootWatch.timer); mhBootWatch.timer = null; return; }
+        await loadAll(true);
+        var nextCls = null;
+        for (var j = 0; j < state.clusters.length; j++) {
+          if (state.clusters[j].id === state.selectedClusterId) { nextCls = state.clusters[j]; break; }
+        }
+        if (!nextCls) return;
+        var okCtrl = mhBootWatch.role === "control" && nextCls.control_host_online && !mhBootWatch.baseCtrlOnline;
+        var okWrk = mhBootWatch.role === "worker" && Number(nextCls.worker_count || 0) > mhBootWatch.baseCount;
+        if (okCtrl || okWrk) {
+          clearInterval(mhBootWatch.timer);
+          mhBootWatch.timer = null;
+          stEl.style.color = "#34d399";
+          stEl.textContent = "Online! New " + mhBootWatch.role.toUpperCase() + " Mac mini connected to cluster.";
+          showToast("Mac mini enrolled and online!");
+        }
+      }, 5000);
     }
 
     function toggleWorkerForm() {

@@ -4,6 +4,7 @@ import { handleStripeWebhook } from "./webhooks";
 import { renderLandingPage } from "./landing";
 import { renderHubPage } from "./hub";
 import { agentRoutes, renderAgentLandingPage } from "./agents";
+import { machubBootstrapRoutes } from "./machub_bootstrap";
 import { machubRoutes, renderMacHubPage } from "./machub";
 import { renderMacHubConsolePage } from "./machub_console";
 import { injectBilingualSupport } from "./i18n";
@@ -45,8 +46,8 @@ function fromBase64Url(str: string): Uint8Array {
 
 async function generateEd25519KeyPair() {
   const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
-  const pub = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
-  const priv = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+  const pub = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
+  const priv = new Uint8Array((await crypto.subtle.exportKey("pkcs8", kp.privateKey)) as ArrayBuffer);
   return { publicKey: toBase64Url(pub), privateKey: toBase64Url(priv) };
 }
 
@@ -54,7 +55,7 @@ async function signOfflineToken(privateKeyB64: string, payload: Record<string, u
   const headerB64 = toBase64Url(new TextEncoder().encode(JSON.stringify({ alg: "EdDSA", typ: "JWT" })));
   const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
   const signingInput = `${headerB64}.${payloadB64}`;
-  const key = await crypto.subtle.importKey("pkcs8", fromBase64Url(privateKeyB64), { name: "Ed25519" }, false, ["sign"]);
+  const key = await crypto.subtle.importKey("pkcs8", fromBase64Url(privateKeyB64) as unknown as BufferSource, { name: "Ed25519" }, false, ["sign"]);
   const sig = new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(signingInput)));
   return `${signingInput}.${toBase64Url(sig)}`;
 }
@@ -91,6 +92,7 @@ app.get("/", (c) => {
 });
 
 app.route("/v1/agents", agentRoutes);
+app.route("/v1/machub/bootstrap", machubBootstrapRoutes);
 app.route("/v1/machub", machubRoutes);
 app.route("/v1/feedback", feedbackRoutes);
 app.route("/v1/ai", geminiRoutes);
@@ -241,7 +243,7 @@ app.post("/v1/webhooks/stripe/:tenant_id", async (c) => {
   const tenantId = c.req.param("tenant_id");
   const rawBody = await c.req.text();
   const sigHeader = c.req.header("Stripe-Signature");
-  const result = await handleStripeWebhook(c.env, c.executionCtx, tenantId, rawBody, sigHeader);
+  const result = await handleStripeWebhook(c.env, c.executionCtx as any, tenantId, rawBody, sigHeader);
   return c.json(result.body, result.status as any);
 });
 

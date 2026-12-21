@@ -49,8 +49,8 @@ function toBase64Url(bytes: Uint8Array): string {
 
 async function generateEd25519KeyPair() {
   const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
-  const pub = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
-  const priv = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+  const pub = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
+  const priv = new Uint8Array((await crypto.subtle.exportKey("pkcs8", kp.privateKey)) as ArrayBuffer);
   return { publicKey: toBase64Url(pub), privateKey: toBase64Url(priv) };
 }
 
@@ -628,7 +628,7 @@ export async function handlePlatformStripeWebhook(c: any) {
     assignedPlan = "pro";
   }
 
-  let existing = await c.env.DB.prepare(`SELECT id FROM tenants WHERE email = ?`).bind(email).first<{ id: string }>();
+  let existing = await c.env.DB.prepare(`SELECT id FROM tenants WHERE email = ?`).bind(email).first();
   const tenantId = existing?.id || `ten_${crypto.randomUUID().slice(0, 8)}`;
 
   const dup = await c.env.DB.prepare(
@@ -656,7 +656,7 @@ export async function handlePlatformStripeWebhook(c: any) {
      VALUES (?, ?, 'stripe_platform', ?, ?, ?, ?, ?, 'processed')`
   ).bind(`pe_${crypto.randomUUID().slice(0, 8)}`, tenantId, evt.id, evt.type, session.id || null, email, rawBody.slice(0, 4000)).run();
 
-  const existingProd = await c.env.DB.prepare(`SELECT id FROM products WHERE tenant_id = ? LIMIT 1`).bind(tenantId).first<{ id: string }>();
+  const existingProd = await c.env.DB.prepare(`SELECT id FROM products WHERE tenant_id = ? LIMIT 1`).bind(tenantId).first();
   if (!existingProd) {
     const prodId = `prod_${crypto.randomUUID().slice(0, 8)}`;
     await c.env.DB.prepare(
@@ -665,7 +665,7 @@ export async function handlePlatformStripeWebhook(c: any) {
     ).bind(prodId, tenantId).run();
   }
 
-  const existingCls = await c.env.DB.prepare(`SELECT id FROM machub_clusters WHERE tenant_id = ? LIMIT 1`).bind(tenantId).first<{ id: string }>();
+  const existingCls = await c.env.DB.prepare(`SELECT id FROM machub_clusters WHERE tenant_id = ? LIMIT 1`).bind(tenantId).first();
   let clusterId = existingCls?.id || "";
   if (!clusterId) {
     clusterId = `cls_${crypto.randomUUID().slice(0, 8)}`;

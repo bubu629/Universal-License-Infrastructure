@@ -89,8 +89,8 @@ function toBase64Url(bytes: Uint8Array): string {
 
 async function generateEd25519KeyPair() {
   const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
-  const pub = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
-  const priv = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+  const pub = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
+  const priv = new Uint8Array((await crypto.subtle.exportKey("pkcs8", kp.privateKey)) as ArrayBuffer);
   return { publicKey: toBase64Url(pub), privateKey: toBase64Url(priv) };
 }
 
@@ -300,53 +300,28 @@ machubRoutes.post("/clusters", requireTenantAuth, async (c) => {
   const name = (body.name || "").trim();
   if (!name) return c.json({ ok: false, error: "name is required" }, 400);
 
-  if (role === "worker") {
-    const ctrl = await c.env.DB.prepare(
-      `SELECT id FROM machub_nodes WHERE cluster_id = ? AND role = 'control' LIMIT 1`
-    ).bind(clusterId).first<any>();
-    if (!ctrl) {
-      return c.json({
-        ok: false,
-        error: "CONTROL_HOST_REQUIRED",
-        message: "You must register a dedicated Mac mini control host (role: 'control') before onboarding worker nodes.",
-      }, 412);
-    }
+  const cLimit = getPlanLimits(tenant.plan).machub_clusters;
+  const cCnt = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM machub_clusters WHERE tenant_id = ?`).bind(tenant.id).first<{ cnt: number }>();
+  if (isLimitExceeded(cCnt?.cnt || 0, cLimit)) {
+    return c.json({
+      ok: false,
+      error: "PLAN_CLUSTER_LIMIT",
+      limit: cLimit,
+      message: `Your plan allows up to ${cLimit} MacHub clusters. Upgrade to expand capacity.`,
+    }, 402);
   }
-
-  const nodeId = `mac_${crypto.randomUUID().slice(0, 8)}`;
-  const rawAgentToken = `mch_${role}_${crypto.randomUUID().replace(/-/g, "")}`;
-  const tokenHash = await sha256Hex(rawAgentToken);
-
+  const clusterId = `cls_${crypto.randomUUID().slice(0, 8)}`;
+  const region = (body.region || "global").trim().slice(0, 48);
   await c.env.DB.prepare(
-    `INSERT INTO machub_nodes (id, cluster_id, tenant_id, role, hostname, serial_number, chip_model, ram_gb, storage_gb, tailscale_ip, agent_token_hash, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
-  ).bind(
-    nodeId,
-    clusterId,
-    tenant.id,
-    role,
-    hostname,
-    body.serial_number || null,
-    body.chip_model || "Apple M4",
-    Number(body.ram_gb) || 16,
-    Number(body.storage_gb) || 512,
-    body.tailscale_ip || null,
-    tokenHash
-  ).run();
-
-  if (role === "control") {
-    await c.env.DB.prepare(
-      `UPDATE machub_clusters SET control_host_id = ?, status = 'active', updated_at = ? WHERE id = ?`
-    ).bind(nodeId, Math.floor(Date.now() / 1000), clusterId).run();
-  }
+    `INSERT INTO machub_clusters (id, tenant_id, name, region, status) VALUES (?, ?, ?, ?, 'pending_control')`
+  ).bind(clusterId, tenant.id, name.slice(0, 80), region).run();
 
   return c.json({
     ok: true,
-    node_id: nodeId,
     cluster_id: clusterId,
-    role,
-    agent_token: rawAgentToken,
-    note: "Install the Mac mini agent with agent_token; it is shown only once.",
+    name: name.slice(0, 80),
+    region,
+    status: "pending_control",
   });
 });
 
