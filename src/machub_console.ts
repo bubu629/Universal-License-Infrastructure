@@ -182,8 +182,9 @@ export function renderMacHubConsolePage(): string {
                 </div>
                 <pre id="mh-boot-cmd" style="margin:0;padding:10px 12px;border-radius:8px;background:#020617;border:1px solid var(--border);color:#93c5fd;font-size:12px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;"></pre>
                 <div id="mh-boot-uninst" class="hidden"></div>
-                <div style="margin-top:8px;font-size:11.5px;color:var(--muted);line-height:1.5;">
-                  <strong>3 Steps on your Mac mini:</strong> 1) Open <strong>Terminal</strong> &rarr; 2) Paste the command above &amp; enter your Mac password &rarr; 3) Enable <strong>Remote Login (SSH)</strong> &amp; <strong>Screen Sharing</strong> once in <em>System Settings &rarr; General &rarr; Sharing</em>. Command expires in 30 min (single-use).
+                <div id="mh-boot-steps" style="margin-top:8px;font-size:11.5px;color:var(--muted);line-height:1.5;">
+                  <span class="mh-steps-en"><strong>3 Steps on your Mac mini:</strong> 1) Open <strong>Terminal</strong> &rarr; 2) Paste the command above &amp; enter your Mac password &rarr; 3) Enable <strong>Remote Login (SSH)</strong> &amp; <strong>Screen Sharing</strong> once in <em>System Settings &rarr; General &rarr; Sharing</em>. Command expires in 30 min (single-use).</span>
+                  <span class="mh-steps-zh hidden"><strong>Mac mini 3 步接入：</strong>1）打开<strong>终端（Terminal）</strong>&rarr; 2）粘贴上方命令并输入开机密码 &rarr; 3）在<em>系统设置 &rarr; 通用 &rarr; 共享</em>中开启一次<strong>远程登录 (SSH)</strong> 与<strong>屏幕共享</strong>。口令 30 分钟内单次有效。</span>
                 </div>
               </div>
             </div>
@@ -313,7 +314,10 @@ export function renderMacHubConsolePage(): string {
       cmdEl.textContent = r.data.install_cmd;
       unEl.textContent = r.data.uninstall_cmd;
       stEl.style.color = "#fbbf24";
-      stEl.textContent = "Ready (" + role.toUpperCase() + ") — paste in Mac mini Terminal; auto-detecting online status every 5s...";
+      var isZh = (document.cookie.indexOf("aiptv_lang=zh") !== -1) || (document.documentElement.lang || "").toLowerCase().indexOf("zh") === 0;
+      stEl.textContent = isZh
+        ? ("已就绪（" + role.toUpperCase() + "）— 请粘贴到 Mac mini 终端；每 5 秒自动检测上线状态...")
+        : ("Ready (" + role.toUpperCase() + ") — paste in Mac mini Terminal; auto-detecting online status every 5s...");
       box.classList.remove("hidden");
       copyText(r.data.install_cmd, "1-Click " + role + " command generated & copied");
 
@@ -816,7 +820,18 @@ export function renderMacHubConsolePage(): string {
       document.getElementById("key-input").value = saved;
       connect(saved);
     }
-  </script>
+  function mhSyncStepsLang() {
+      var isZh = (document.cookie.indexOf("aiptv_lang=zh") !== -1) || (document.documentElement.lang || "").toLowerCase().indexOf("zh") === 0;
+      var en = document.querySelector(".mh-steps-en");
+      var zh = document.querySelector(".mh-steps-zh");
+      if (en && zh) {
+        if (isZh) { en.classList.add("hidden"); zh.classList.remove("hidden"); }
+        else { zh.classList.add("hidden"); en.classList.remove("hidden"); }
+      }
+    }
+    setInterval(mhSyncStepsLang, 600);
+    window.addEventListener("DOMContentLoaded", mhSyncStepsLang);
+</script>
 </body>
 </html>`;
 }
