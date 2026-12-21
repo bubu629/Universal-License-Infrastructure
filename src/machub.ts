@@ -21,6 +21,59 @@ const PLAYGROUND_EMAIL = "machub-playground@aiptv.io";
 const PLAYGROUND_API_KEY = "mch_sandbox_public_operator_key_2026";
 const CONTROL_TIMEOUT_SEC = 180;
 
+const ALLOWED_OPS_ACTIONS = new Set([
+  "reboot_worker",
+  "rotate_vnc",
+  "collect_telemetry",
+  "reset_user_session",
+]);
+
+const SNIPPETS_JSON = JSON.stringify({
+  daemon: [
+    "# Run once on your dedicated Control Host Mac mini (macOS launchd daemon)",
+    "git clone https://github.com/bubu629/Universal-License-Infrastructure.git",
+    "cd Universal-License-Infrastructure",
+    'MACHUB_AGENT_TOKEN="mch_control_xxx" \\',
+    'MACHUB_TAILSCALE_IP="100.64.0.10" \\',
+    "  bash tools/install-control-host.sh",
+    "",
+    "# Outbound HTTPS only - zero inbound firewall ports needed in your rack",
+  ].join("\n"),
+  bootstrap: [
+    "# 1. Create a rack cluster (starts in pending_control state)",
+    `curl -X POST ${MACHUB_URL}/v1/machub/clusters \\`,
+    '  -H "Authorization: Bearer YOUR_TENANT_KEY" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -d \'{"name":"sudbury-rack-01","region":"ca-east-sudbury"}\'',
+    "",
+    "# 2. Register mandatory Control Mac mini (unlocks worker onboarding)",
+    `curl -X POST ${MACHUB_URL}/v1/machub/nodes/register \\`,
+    '  -H "Authorization: Bearer YOUR_TENANT_KEY" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -d \'{"cluster_id":"cls_xxx","role":"control","hostname":"mac-ctrl-01","chip_model":"Apple M4"}\'',
+  ].join("\n"),
+  lease: [
+    "# Provision a Mac mini worker to a paying customer (requires online Control Host)",
+    `curl -X POST ${MACHUB_URL}/v1/machub/leases \\`,
+    '  -H "Authorization: Bearer YOUR_TENANT_KEY" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -d \'{"cluster_id":"cls_xxx","node_id":"mac_worker_01","customer_email":"renter@machub.co","plan_tier":"monthly","duration_days":30}\'',
+    "",
+    "# Reclaim & wipe worker when subscription expires or refunds",
+    `curl -X POST ${MACHUB_URL}/v1/machub/leases/lse_xxx/reclaim \\`,
+    '  -H "Authorization: Bearer YOUR_TENANT_KEY"',
+  ].join("\n"),
+  ops: [
+    "# Dispatch remote maintenance via your Control Host Mac mini",
+    `curl -X POST ${MACHUB_URL}/v1/machub/nodes/mac_worker_01/command \\`,
+    '  -H "Authorization: Bearer YOUR_TENANT_KEY" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -d \'{"action":"rotate_vnc","payload":{"reason":"customer_request"}}\'',
+    "",
+    "# Supported actions: reboot_worker | rotate_vnc | collect_telemetry | reset_user_session",
+  ].join("\n"),
+}).replace(/</g, "\\u003c");
+
 async function sha256Hex(input: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -44,7 +97,7 @@ async function requireTenantAuth(c: any, next: any) {
 
 export const machubRoutes = new Hono<{ Bindings: MacHubBindings; Variables: MacHubVariables }>();
 
-// 0. 在线沙盒初始化（用于 machub.aiptv.io 页面直接体验真实 D1 流程）
+// 0. 在线沙盒初始化
 machubRoutes.post("/playground/init", async (c) => {
   const apiKeyHash = await sha256Hex(PLAYGROUND_API_KEY);
   await c.env.DB.prepare(
@@ -68,7 +121,7 @@ machubRoutes.post("/playground/init", async (c) => {
   });
 });
 
-// 仅限沙盒租户：模拟管理员主机心跳超时，用于验证 423 CONTROL_HOST_OFFLINE
+// 仅限沙盒租户：模拟管理员主机心跳超时
 machubRoutes.post("/playground/simulate-offline", async (c) => {
   const body = await c.req.json<{ cluster_id?: string }>().catch(() => ({} as { cluster_id?: string }));
   const clusterId = (body.cluster_id || "").trim();
@@ -83,7 +136,29 @@ machubRoutes.post("/playground/simulate-offline", async (c) => {
   return c.json({ ok: true, simulated_offline: Boolean(res.meta.changes), last_heartbeat_at: staleTime });
 });
 
-// 1. 创建机群（初始状态 pending_control，必须先注册管理员 Mac mini）
+// 1. 列出当前租户的所有机柜集群及节点/租约统计
+machubRoutes.get("/clusters", requireTenantAuth, async (c) => {
+  const tenant = c.get("tenant");
+  const rows = await c.env.DB.prepare(
+    `SELECT c.*,
+       (SELECT COUNT(*) FROM machub_nodes n WHERE n.cluster_id = c.id AND n.role = 'worker') AS worker_count,
+       (SELECT COUNT(*) FROM machub_leases l WHERE l.cluster_id = c.id AND l.status IN ('provisioning', 'active')) AS active_leases,
+       (SELECT last_heartbeat_at FROM machub_nodes n WHERE n.id = c.control_host_id) AS control_last_heartbeat_at
+     FROM machub_clusters c
+     WHERE c.tenant_id = ?
+     ORDER BY c.created_at DESC LIMIT 50`
+  ).bind(tenant.id).all<any>();
+
+  const now = Math.floor(Date.now() / 1000);
+  const clusters = (rows.results || []).map((r: any) => ({
+    ...r,
+    control_host_online: Boolean(r.control_last_heartbeat_at && now - r.control_last_heartbeat_at <= CONTROL_TIMEOUT_SEC),
+  }));
+
+  return c.json({ ok: true, count: clusters.length, clusters });
+});
+
+// 2. 创建机群
 machubRoutes.post("/clusters", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const body = await c.req.json<{ name?: string; region?: string }>().catch(() => ({} as { name?: string; region?: string }));
@@ -98,7 +173,7 @@ machubRoutes.post("/clusters", requireTenantAuth, async (c) => {
   return c.json({ ok: true, cluster_id: id, status: "pending_control", requires_control_mac_mini: true });
 });
 
-// 2. 注册 Mac mini 节点（worker 节点强校验已存在 control 主机）
+// 3. 注册 Mac mini 节点（worker 强校验已存在 control 主机）
 machubRoutes.post("/nodes/register", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const body = await c.req.json<{
@@ -126,7 +201,7 @@ machubRoutes.post("/nodes/register", requireTenantAuth, async (c) => {
 
   if (role === "worker") {
     const ctrl = await c.env.DB.prepare(
-      `SELECT id, status, last_heartbeat_at FROM machub_nodes WHERE cluster_id = ? AND role = 'control' LIMIT 1`
+      `SELECT id FROM machub_nodes WHERE cluster_id = ? AND role = 'control' LIMIT 1`
     ).bind(clusterId).first<any>();
     if (!ctrl) {
       return c.json({
@@ -174,7 +249,7 @@ machubRoutes.post("/nodes/register", requireTenantAuth, async (c) => {
   });
 });
 
-// 3. 节点心跳上报（管理员主机同时拉取 queued 指令队列）
+// 4. 节点心跳上报（管理员主机同时拉取待执行指令队列）
 machubRoutes.post("/nodes/heartbeat", async (c) => {
   const auth = c.req.header("Authorization") || "";
   if (!auth.startsWith("Bearer ")) {
@@ -211,7 +286,57 @@ machubRoutes.post("/nodes/heartbeat", async (c) => {
   });
 });
 
-// 4. 管理员主机回传指令执行结果（回执后同步更新租约状态）
+// 5. 通过管理员主机向指定 Worker 下发运维指令（重启、轮换 VNC、采集遥测、重置会话）
+machubRoutes.post("/nodes/:id/command", requireTenantAuth, async (c) => {
+  const tenant = c.get("tenant");
+  const nodeId = c.req.param("id");
+  const body = await c.req.json<{ action?: string; payload?: Record<string, any> }>().catch(() => ({} as any));
+  const action = (body.action || "").trim();
+
+  if (!ALLOWED_OPS_ACTIONS.has(action)) {
+    return c.json({
+      ok: false,
+      error: "UNSUPPORTED_ACTION",
+      allowed: [...ALLOWED_OPS_ACTIONS],
+    }, 400);
+  }
+
+  const target = await c.env.DB.prepare(
+    `SELECT * FROM machub_nodes WHERE id = ? AND tenant_id = ?`
+  ).bind(nodeId, tenant.id).first<any>();
+  if (!target) return c.json({ ok: false, error: "NODE_NOT_FOUND" }, 404);
+
+  const now = Math.floor(Date.now() / 1000);
+  const ctrl = await c.env.DB.prepare(
+    `SELECT id, last_heartbeat_at FROM machub_nodes WHERE cluster_id = ? AND role = 'control' LIMIT 1`
+  ).bind(target.cluster_id).first<any>();
+
+  if (!ctrl || !ctrl.last_heartbeat_at || now - ctrl.last_heartbeat_at > CONTROL_TIMEOUT_SEC) {
+    return c.json({
+      ok: false,
+      error: "CONTROL_HOST_OFFLINE",
+      message: "Control Mac mini must be online within 180s to dispatch node commands.",
+    }, 423);
+  }
+
+  const cmdId = `cmd_${crypto.randomUUID().slice(0, 8)}`;
+  await c.env.DB.prepare(
+    `INSERT INTO machub_commands (id, cluster_id, control_node_id, target_node_id, action, payload)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(cmdId, target.cluster_id, ctrl.id, target.id, action, JSON.stringify(body.payload || {})).run();
+
+  return c.json({
+    ok: true,
+    command_id: cmdId,
+    cluster_id: target.cluster_id,
+    control_node_id: ctrl.id,
+    target_node_id: target.id,
+    action,
+    status: "queued",
+  });
+});
+
+// 6. 管理员主机回传指令执行结果
 machubRoutes.post("/commands/:id/ack", async (c) => {
   const auth = c.req.header("Authorization") || "";
   if (!auth.startsWith("Bearer ")) return c.json({ ok: false, error: "MISSING_AGENT_TOKEN" }, 401);
@@ -257,7 +382,7 @@ machubRoutes.post("/commands/:id/ack", async (c) => {
   return c.json({ ok: true, command_id: cmdId, status: finalStatus });
 });
 
-// 5. 机群总览（含管理员主机在线判定、工作节点、租约与指令队列）
+// 7. 机群总览
 machubRoutes.get("/clusters/:id/fleet", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const clusterId = c.req.param("id");
@@ -295,7 +420,7 @@ machubRoutes.get("/clusters/:id/fleet", requireTenantAuth, async (c) => {
   });
 });
 
-// 6. 分配远程租赁席位（强校验管理员主机在线，并下发 provision_lease 指令）
+// 8. 分配远程租赁席位
 machubRoutes.post("/leases", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const body = await c.req.json<{
@@ -366,7 +491,7 @@ machubRoutes.post("/leases", requireTenantAuth, async (c) => {
   });
 });
 
-// 7. 回收租约（通过管理员主机执行重置/断开）
+// 9. 回收租约
 machubRoutes.post("/leases/:id/reclaim", requireTenantAuth, async (c) => {
   const tenant = c.get("tenant");
   const leaseId = c.req.param("id");
@@ -398,7 +523,7 @@ export function renderMacHubPage(): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>MacHub Fleet Control — Multi-Mac mini Orchestration on AIPTV.io</title>
-  <meta name="description" content="Edge control plane for Mac mini rental & hosting providers. Requires a dedicated Mac mini control host to orchestrate worker fleets, leases, and recovery." />
+  <meta name="description" content="Edge control plane for Mac mini rental & hosting providers. Requires a dedicated Mac mini control host to orchestrate worker fleets, leases, and automated recovery." />
   <style>
     :root {
       --bg: #060912; --surface: #0e1526; --surface-2: #162038;
@@ -406,31 +531,39 @@ export function renderMacHubPage(): string {
       --accent: #3b82f6; --green: #10b981; --amber: #f59e0b; --red: #ef4444;
     }
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(900px 460px at 50% -120px, rgba(59,130,246,0.22), transparent 68%), var(--bg);
+      background: radial-gradient(920px 460px at 50% -120px, rgba(59,130,246,0.22), transparent 68%), var(--bg);
       color: var(--text); line-height: 1.6;
     }
     a { color: inherit; text-decoration: none; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: rgba(148,163,184,0.12); padding: 2px 6px; border-radius: 5px; font-size: 0.9em; }
     .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-    .nav { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(12px); background: rgba(6,9,18,0.84); border-bottom: 1px solid var(--border); }
+    .nav { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(12px); background: rgba(6,9,18,0.85); border-bottom: 1px solid var(--border); }
     .nav-inner { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
     .brand { font-weight: 700; display: flex; align-items: center; gap: 10px; }
     .mark { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg,#3b82f6,#10b981); display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 12px; color: #fff; }
     .nav-links { display: flex; gap: 20px; font-size: 14px; color: var(--muted); }
     .nav-links a:hover { color: var(--text); }
-    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 16px; border-radius: 9px; font-weight: 600; font-size: 13.5px; border: 1px solid transparent; cursor: pointer; transition: opacity 0.15s, border-color 0.15s; }
-    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 15px; border-radius: 9px; font-weight: 600; font-size: 13px; border: 1px solid transparent; cursor: pointer; transition: opacity 0.15s, border-color 0.15s; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .btn-primary { background: var(--accent); color: #fff; }
     .btn-secondary { background: var(--surface-2); color: var(--text); border-color: rgba(148,163,184,0.28); }
     .btn-danger { background: rgba(239,68,68,0.14); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
     .btn-green { background: rgba(16,185,129,0.14); color: #6ee7b7; border-color: rgba(16,185,129,0.4); }
-    .hero { padding: 64px 0 36px; text-align: center; }
-    .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 99px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #fcd34d; font-size: 13px; margin-bottom: 18px; }
+    .btn-amber { background: rgba(245,158,11,0.14); color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+    .hero { padding: 58px 0 28px; text-align: center; }
+    .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 99px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #fcd34d; font-size: 13px; margin-bottom: 16px; }
     h1 { font-size: clamp(30px,4.8vw,50px); line-height: 1.12; letter-spacing: -0.03em; margin: 0 auto 16px; max-width: 840px; }
-    .sub { color: var(--muted); max-width: 720px; margin: 0 auto 26px; font-size: 17px; }
-    .playground { margin: 28px auto 0; background: var(--surface); border: 1px solid rgba(59,130,246,0.32); border-radius: 16px; padding: 22px; text-align: left; }
+    .sub { color: var(--muted); max-width: 720px; margin: 0 auto 22px; font-size: 17px; }
+    .trust-bar { display: flex; justify-content: center; flex-wrap: wrap; gap: 18px; font-size: 13.5px; color: #cbd5e1; margin: 18px 0 8px; }
+    .trust-bar span { color: var(--green); font-weight: 700; margin-right: 4px; }
+    section { padding: 48px 0 0; }
+    .sec-eyebrow { text-align: center; font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #60a5fa; margin-bottom: 8px; }
+    .sec-title { text-align: center; font-size: clamp(24px,3.2vw,34px); letter-spacing: -0.02em; margin: 0 0 10px; }
+    .sec-sub { text-align: center; color: var(--muted); max-width: 660px; margin: 0 auto 26px; font-size: 15.5px; }
+    .playground { margin: 22px auto 0; background: var(--surface); border: 1px solid rgba(59,130,246,0.35); border-radius: 16px; padding: 22px; text-align: left; }
     .pg-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
     .pg-title { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); display: inline-block; }
@@ -438,17 +571,46 @@ export function renderMacHubPage(): string {
     .badge-ok { background: rgba(16,185,129,0.16); color: #34d399; }
     .badge-warn { background: rgba(245,158,11,0.16); color: #fbbf24; }
     .badge-err { background: rgba(239,68,68,0.16); color: #f87171; }
-    .pg-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
-    .pg-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 13px; color: var(--muted); background: #0a0f1d; border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
-    .pg-out { margin: 0; background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #cbd5e1; white-space: pre-wrap; max-height: 300px; overflow: auto; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px; margin-top: 34px; }
+    .pg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+    .rack-grid { display: grid; grid-template-columns: 1.1fr 1.3fr; gap: 14px; margin: 12px 0; }
+    .rack-panel { background: #0a0f1d; border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .rack-panel-title { font-size: 11.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #93c5fd; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+    .node-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(148,163,184,0.12); margin-bottom: 8px; font-size: 12.5px; }
+    .node-row:last-child { margin-bottom: 0; }
+    .node-role { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 99px; text-transform: uppercase; }
+    .role-ctrl { background: rgba(16,185,129,0.18); color: #34d399; }
+    .role-wrk { background: rgba(59,130,246,0.18); color: #93c5fd; }
+    .pg-out { margin: 0; background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; max-height: 240px; overflow: auto; }
+    .arch-flow { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; }
+    .arch-step { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; text-align: left; }
+    .arch-num { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 6px; }
+    .arch-step h4 { margin: 0 0 6px; font-size: 15.5px; }
+    .arch-step p { margin: 0; font-size: 13px; color: var(--muted); }
+    .grid-3 { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px; }
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; text-align: left; }
     .card h3 { margin: 0 0 8px; font-size: 17px; }
     .card p { margin: 0; color: var(--muted); font-size: 14px; }
-    .box { margin-top: 32px; background: #0a0f1d; border: 1px solid var(--border); border-radius: 14px; padding: 22px; text-align: left; }
-    pre { margin: 12px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #cbd5e1; white-space: pre-wrap; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .tab-btn { padding: 7px 13px; border-radius: 8px; font-size: 13px; font-weight: 600; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); cursor: pointer; }
+    .tab-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .box { background: #0a0f1d; border: 1px solid var(--border); border-radius: 14px; padding: 20px; text-align: left; }
+    pre { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #cbd5e1; white-space: pre-wrap; }
+    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+    th, td { padding: 13px 16px; border-bottom: 1px solid var(--border); }
+    th { color: #cbd5e1; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.05em; background: rgba(255,255,255,0.02); }
+    tr:last-child td { border-bottom: none; }
+    .hl-col { background: rgba(59,130,246,0.08); color: #e2e8f0; font-weight: 600; }
+    .price-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 24px; text-align: left; display: flex; flex-direction: column; }
+    .price-card.featured { background: linear-gradient(180deg, rgba(59,130,246,0.16), rgba(14,21,38,0.98) 48%); border-color: rgba(59,130,246,0.62); }
+    .price-num { font-size: 32px; font-weight: 800; margin: 8px 0 4px; }
+    .price-list { list-style: none; padding: 0; margin: 14px 0 20px; font-size: 13.5px; color: #cbd5e1; flex: 1; }
+    .price-list li { margin-bottom: 8px; }
+    .cta-box { background: linear-gradient(135deg, rgba(59,130,246,0.16), rgba(16,185,129,0.1)); border: 1px solid rgba(59,130,246,0.35); border-radius: 18px; padding: 32px 24px; text-align: center; }
+    .wl-form { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; max-width: 640px; margin: 18px auto 0; }
+    .wl-form input, .wl-form select { background: #0a0f1d; border: 1px solid rgba(148,163,184,0.3); color: var(--text); border-radius: 9px; padding: 10px 14px; font-size: 14px; min-width: 210px; }
     footer { margin-top: 64px; border-top: 1px solid var(--border); padding: 28px 0; color: var(--muted); font-size: 13.5px; }
-    @media (max-width: 820px) { .nav-links { display: none; } .grid-3 { grid-template-columns: 1fr; } }
+    @media (max-width: 860px) { .nav-links { display: none; } .rack-grid, .arch-flow, .grid-3 { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -456,12 +618,17 @@ export function renderMacHubPage(): string {
     <div class="container nav-inner">
       <a href="${HUB_URL}" class="brand"><span class="mark">M</span><span>MacHub Fleet · AIPTV.io</span></a>
       <nav class="nav-links">
-        <a href="${HUB_URL}">Hub</a>
+        <a href="#sandbox">Live Rack</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#compare">Compare</a>
+        <a href="#pricing">Pricing</a>
         <a href="${KEYS_URL}">keys.aiptv.io</a>
         <a href="${AGENTS_URL}">agents.aiptv.io</a>
-        <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
       </nav>
-      <a href="${STRIPE_FOUNDING_URL}" target="_blank" rel="noopener" class="btn btn-primary">Founding $99</a>
+      <div style="display:flex;gap:8px;">
+        <a href="#onboarding" class="btn btn-secondary">Operator Key</a>
+        <a href="${STRIPE_FOUNDING_URL}" target="_blank" rel="noopener" class="btn btn-primary">Founding $99</a>
+      </div>
     </div>
   </header>
 
@@ -470,12 +637,22 @@ export function renderMacHubPage(): string {
       <div class="pill">Control Host Required · Built for Mac mini Rental & Hosting Operators</div>
       <h1>Multi-Mac mini Fleet Orchestration for Rental Providers.</h1>
       <p class="sub">
-        Built for providers like <code>machub.co</code>. Every operator must dedicate <strong>one Mac mini as a Control Host</strong> inside their rack or LAN to coordinate worker nodes, lease provisioning, heartbeats, and automated recovery.
+        Purpose-built for providers like <code>machub.co</code>. Every cluster enforces <strong>one dedicated Mac mini Control Host</strong> inside your rack or LAN to coordinate worker onboarding, lease provisioning, VNC/SSH rotation, heartbeats, and automated recovery.
       </p>
+      <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
+        <a href="${STRIPE_FOUNDING_URL}" target="_blank" rel="noopener" class="btn btn-primary">$99 Founding Operator Bundle →</a>
+        <a href="#sandbox" class="btn btn-secondary">Test Live Rack Control ↓</a>
+      </div>
+      <div class="trust-bar">
+        <div><span>✓</span>Mandatory Control Mac mini Guard (412 / 423)</div>
+        <div><span>✓</span>Zero Inbound Rack Ports</div>
+        <div><span>✓</span>Cloudflare D1 Global Control Plane</div>
+        <div><span>✓</span>0% Lease Revenue Cut</div>
+      </div>
 
       <div class="playground" id="sandbox">
         <div class="pg-head">
-          <div class="pg-title"><span class="dot"></span><span>Live MacHub Control Host Guard Playground</span><span style="color:var(--muted);font-weight:400;font-size:13px;">(Real D1 API on machub.aiptv.io)</span></div>
+          <div class="pg-title"><span class="dot"></span><span>Live MacHub Rack & Control Host Playground</span><span style="color:var(--muted);font-weight:400;font-size:13px;">(Real D1 API on machub.aiptv.io)</span></div>
           <div style="display:flex;align-items:center;gap:10px;">
             <span id="pg-lat" style="font-size:12.5px;color:var(--muted);">-- ms</span>
             <span id="pg-badge" class="badge">Ready</span>
@@ -483,73 +660,298 @@ export function renderMacHubPage(): string {
         </div>
 
         <div class="pg-actions">
-          <button type="button" class="btn btn-primary" id="b-init" onclick="mhInit()">1. New Sandbox Cluster</button>
-          <button type="button" class="btn btn-danger" id="b-412" onclick="mhAddWorker('mac-m4-worker-01')" disabled>2. Add Worker First (412 Blocked)</button>
+          <button type="button" class="btn btn-primary" id="b-init" onclick="mhInit()">1. New Sandbox Rack</button>
+          <button type="button" class="btn btn-danger" id="b-412" onclick="mhAddWorker('mac-m4-worker-01')" disabled>2. Add Worker First (412)</button>
           <button type="button" class="btn btn-green" id="b-ctrl" onclick="mhRegisterControl()" disabled>3. Bind Control Mac mini</button>
-          <button type="button" class="btn btn-secondary" id="b-hb" onclick="mhControlHeartbeat()" disabled>4. Control Heartbeat (Online)</button>
+          <button type="button" class="btn btn-secondary" id="b-hb" onclick="mhControlHeartbeat()" disabled>4. Control Heartbeat</button>
           <button type="button" class="btn btn-secondary" id="b-wrk" onclick="mhAddWorker('mac-m4-worker-01')" disabled>5. Onboard M4 Worker</button>
           <button type="button" class="btn btn-secondary" id="b-lease" onclick="mhProvisionLease()" disabled>6. Provision Lease</button>
-          <button type="button" class="btn btn-danger" id="b-off" onclick="mhSimulateOffline()" disabled>7. Control Offline (423 Guard)</button>
+          <button type="button" class="btn btn-green" id="b-ack" onclick="mhPullAndAck()" disabled>7. Control Pull & Ack</button>
+          <button type="button" class="btn btn-amber" id="b-reclaim" onclick="mhReclaimLease()" disabled>8. Reclaim Lease</button>
+          <button type="button" class="btn btn-danger" id="b-off" onclick="mhSimulateOffline()" disabled>9. Control Offline (423)</button>
         </div>
 
-        <div class="pg-meta">
-          <span id="pg-cluster">Cluster: Not initialized</span>
-          <span id="pg-ctrl">Control Host: None (Worker onboarding locked)</span>
+        <div class="rack-grid">
+          <div class="rack-panel">
+            <div class="rack-panel-title">
+              <span>Live Rack Topology</span>
+              <span id="pg-cluster-tag" style="color:var(--muted);font-weight:500;">Not initialized</span>
+            </div>
+            <div id="rack-nodes">
+              <div class="node-row" style="color:var(--muted);">Click "1. New Sandbox Rack" to create a real D1 cluster and inspect node guardrails.</div>
+            </div>
+          </div>
+          <div class="rack-panel">
+            <div class="rack-panel-title">
+              <span>Leases & Control Command Queue</span>
+              <span id="pg-ctrl-tag" style="color:var(--muted);font-weight:500;">Control: None</span>
+            </div>
+            <div id="rack-queue">
+              <div class="node-row" style="color:var(--muted);">No leases or queued control commands yet.</div>
+            </div>
+          </div>
         </div>
 
-        <pre class="pg-out" id="pg-out">// Click "1. New Sandbox Cluster" to test real Control Host enforcement against Cloudflare D1.</pre>
-      </div>
-
-      <div class="grid-3">
-        <div class="card">
-          <h3>1. Mandatory Control Mac mini</h3>
-          <p>Worker nodes are rejected with <code>412 CONTROL_HOST_REQUIRED</code> until a dedicated <code>role: "control"</code> Mac mini is bound to the cluster.</p>
-        </div>
-        <div class="card">
-          <h3>2. Zero Inbound Rack Exposure</h3>
-          <p>The Control Mac mini pulls queued commands (<code>provision_lease</code>, <code>reclaim_lease</code>) over outbound HTTPS and executes LAN SSH/MDM tasks locally.</p>
-        </div>
-        <div class="card">
-          <h3>3. Heartbeat Lease Safety</h3>
-          <p>If the Control Mac mini goes silent for more than 180 seconds, new leases are blocked with <code>423 CONTROL_HOST_OFFLINE</code> to prevent orphaned machines.</p>
-        </div>
-      </div>
-
-      <div class="box">
-        <div style="font-weight:700;font-size:13px;color:#93c5fd;">CONTROL HOST BOOTSTRAP COMMANDS</div>
-        <pre># 1. Create a rack cluster
-curl -X POST ${MACHUB_URL}/v1/machub/clusters -H "Authorization: Bearer YOUR_TENANT_KEY" -H "Content-Type: application/json" -d '{"name":"sudbury-rack-01","region":"ca-east-sudbury"}'
-
-# 2. Register your mandatory Control Mac mini (unlocks worker nodes)
-curl -X POST ${MACHUB_URL}/v1/machub/nodes/register -H "Authorization: Bearer YOUR_TENANT_KEY" -H "Content-Type: application/json" -d '{"cluster_id":"cls_xxx","role":"control","hostname":"mac-ctrl-01","chip_model":"Apple M4"}'
-
-# 3. Start the lightweight daemon on your Control Mac mini
-MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
+        <pre class="pg-out" id="pg-out">// Click "1. New Sandbox Rack" to run real API calls against Cloudflare D1.</pre>
       </div>
     </div>
+
+    <section id="architecture">
+      <div class="sec-eyebrow">CONTROL HOST ARCHITECTURE</div>
+      <h2 class="sec-title">Why Every Cluster Requires a Dedicated Control Mac mini</h2>
+      <p class="sec-sub">Your rack stays completely private behind NAT. Only your Control Host Mac mini talks outbound to Cloudflare Edge, keeping SSH/MDM/VNC credentials inside your local network.</p>
+      <div class="arch-flow">
+        <div class="arch-step">
+          <div class="arch-num">Step 01 · Gate</div>
+          <h4>Bind Control Host</h4>
+          <p>Worker onboarding is hard-blocked (<code>412</code>) until a <code>role: "control"</code> Mac mini is bound to the rack.</p>
+        </div>
+        <div class="arch-step">
+          <div class="arch-num">Step 02 · Heartbeat</div>
+          <h4>30s Outbound Poll</h4>
+          <p>The Control Mac mini runs <code>launchd</code>, reporting load & pulling queued tasks over HTTPS with zero open ports.</p>
+        </div>
+        <div class="arch-step">
+          <div class="arch-num">Step 03 · Execute</div>
+          <h4>LAN Provision & Wipe</h4>
+          <p>Control Host configures local Worker Mac minis over LAN SSH/Tailscale, returns VNC endpoints, and ACKs completion.</p>
+        </div>
+        <div class="arch-step">
+          <div class="arch-num">Step 04 · Safety</div>
+          <h4>180s Offline Lock</h4>
+          <p>If the Control Host stops pulsing, lease assignment automatically locks (<code>423</code>) so customers never get stuck on dead racks.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="sec-eyebrow">OPERATOR QUICKSTART</div>
+      <h2 class="sec-title">Deploy Your Control Host in Under 2 Minutes</h2>
+      <p class="sec-sub">Zero external dependencies on macOS. Works with Node.js 20+ and Apple Silicon Mac mini (M1/M2/M4).</p>
+      <div class="tabs">
+        <button type="button" class="tab-btn active" onclick="showSnippet('daemon', this)">1. Control Daemon (launchd)</button>
+        <button type="button" class="tab-btn" onclick="showSnippet('bootstrap', this)">2. Rack & Control Bind</button>
+        <button type="button" class="tab-btn" onclick="showSnippet('lease', this)">3. Lease & Reclaim</button>
+        <button type="button" class="tab-btn" onclick="showSnippet('ops', this)">4. Remote Node Ops</button>
+      </div>
+      <div class="box"><pre id="snippet-code"></pre></div>
+    </section>
+
+    <section id="compare">
+      <div class="sec-eyebrow">OPERATOR COMPARISON</div>
+      <h2 class="sec-title">Built for Independent Bare-Metal Mac mini Hosts</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>Manual SSH + Spreadsheets</th>
+              <th>AWS EC2 Mac Dedicated</th>
+              <th class="hl-col">MacHub Fleet (machub.aiptv.io)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Dedicated Control Mac mini Guard</td>
+              <td>None (ad-hoc scripts)</td>
+              <td>AWS Nitro hardware</td>
+              <td class="hl-col">Enforced in D1 (412 / 423 API locks)</td>
+            </tr>
+            <tr>
+              <td>Inbound Rack Firewall Exposure</td>
+              <td>Public SSH/VNC ports exposed</td>
+              <td>VPC / Bastion setup</td>
+              <td class="hl-col">Zero inbound ports (Outbound poll)</td>
+            </tr>
+            <tr>
+              <td>Hardware Economics</td>
+              <td>Own Mac minis</td>
+              <td>~$1.08+/hr ($780+/mo min 24h)</td>
+              <td class="hl-col">Bring your own M4 Mac minis ($0 markup)</td>
+            </tr>
+            <tr>
+              <td>Lease Lifecycle & Reclaim Queue</td>
+              <td>Manual user deletion</td>
+              <td>Manual AMI scrub</td>
+              <td class="hl-col">Queued provision / reclaim + ACK trail</td>
+            </tr>
+            <tr>
+              <td>Licensing & Billing Integration</td>
+              <td>Disconnected</td>
+              <td>AWS Marketplace fees</td>
+              <td class="hl-col">Native share with keys.aiptv.io (0% cut)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="pricing">
+      <div class="sec-eyebrow">TRANSPARENT OPERATOR PRICING</div>
+      <h2 class="sec-title">Flat Control Plane Pricing — 0% Cut on Your Leases</h2>
+      <p class="sec-sub">Keep 100% of what you charge Mac mini renters on <code>machub.co</code> or Stripe.</p>
+      <div class="grid-3">
+        <div class="price-card">
+          <div style="font-size:13px;color:var(--muted);font-weight:700;">STARTER RACK</div>
+          <div class="price-num">$0<span style="font-size:15px;font-weight:500;color:var(--muted);"> / mo</span></div>
+          <p style="margin:0;color:var(--muted);font-size:13.5px;">Validate your first home or office Mac mini rack.</p>
+          <ul class="price-list">
+            <li>✓ 1 Control Host Mac mini + up to 5 Workers</li>
+            <li>✓ 412 / 423 Control Host guardrails</li>
+            <li>✓ macOS launchd heartbeat & command agent</li>
+            <li>✓ Full REST API & D1 audit log</li>
+          </ul>
+          <a href="#onboarding" class="btn btn-secondary">Request Free Key</a>
+        </div>
+
+        <div class="price-card featured">
+          <div style="font-size:13px;color:#93c5fd;font-weight:700;">FOUNDING OPERATOR BUNDLE</div>
+          <div class="price-num">$99<span style="font-size:15px;font-weight:500;color:var(--muted);"> / 2 yrs</span></div>
+          <p style="margin:0;color:#cbd5e1;font-size:13.5px;">One-time launch pass across MacHub, Keys & Agents.</p>
+          <ul class="price-list">
+            <li>✓ Unlimited clusters & up to 100 Mac mini nodes</li>
+            <li>✓ Automated Stripe webhook → Lease provisioning</li>
+            <li>✓ Remote VNC rotation & wipe command hooks</li>
+            <li>✓ Includes keys.aiptv.io & agents.aiptv.io Pro</li>
+          </ul>
+          <a href="${STRIPE_FOUNDING_URL}" target="_blank" rel="noopener" class="btn btn-primary">Lock Founding $99 →</a>
+        </div>
+
+        <div class="price-card">
+          <div style="font-size:13px;color:var(--muted);font-weight:700;">COLOCATION / MULTI-RACK</div>
+          <div class="price-num">$49<span style="font-size:15px;font-weight:500;color:var(--muted);"> / mo</span></div>
+          <p style="margin:0;color:var(--muted);font-size:13.5px;">For regional bare-metal Mac clouds and CI farms.</p>
+          <ul class="price-list">
+            <li>✓ Multi-region racks with dedicated Control Hosts</li>
+            <li>✓ Telegram / Webhook offline alerts (<60s)</li>
+            <li>✓ Custom MDM / Tart / macOS VM wipe scripts</li>
+            <li>✓ Priority engineering onboarding</li>
+          </ul>
+          <a href="#onboarding" class="btn btn-secondary">Talk to Engineering</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="onboarding">
+      <div class="cta-box">
+        <div class="sec-eyebrow">OPERATOR ONBOARDING</div>
+        <h2 class="sec-title" style="margin-bottom:8px;">Get Your Production Operator API Key</h2>
+        <p class="sec-sub" style="margin-bottom:0;">Tell us how many Mac minis you run (minimum 1 Control Host Mac mini required) and we will email your tenant key & Tailscale setup guide.</p>
+        <form id="mh-wl" class="wl-form">
+          <input type="email" id="mh-email" required placeholder="operator@machub.co" />
+          <select id="mh-size">
+            <option value="machub_1_5">1 Control + 2-5 Worker Mac minis</option>
+            <option value="machub_6_25">1 Control + 6-25 Worker Mac minis</option>
+            <option value="machub_25_plus">Multi-Rack (25+ Mac minis)</option>
+          </select>
+          <button type="submit" id="mh-wl-btn" class="btn btn-primary">Request Operator Key</button>
+        </form>
+        <div id="mh-wl-msg" style="margin-top:12px;font-size:13.5px;min-height:20px;"></div>
+      </div>
+    </section>
   </main>
 
   <footer>
     <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:14px;">
       <span>© 2026 AIPTV.io · MacHub Fleet Control</span>
-      <span><a href="${HUB_URL}">aiptv.io</a> · <a href="${KEYS_URL}">keys.aiptv.io</a> · <a href="${AGENTS_URL}">agents.aiptv.io</a></span>
+      <span><a href="${HUB_URL}">aiptv.io</a> · <a href="${KEYS_URL}">keys.aiptv.io</a> · <a href="${AGENTS_URL}">agents.aiptv.io</a> · <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub</a></span>
     </div>
   </footer>
 
   <script>
-    var st = { clusterId: "", apiKey: "", controlId: "", controlToken: "", workerId: "", ctrlOnline: false };
+    var SNIPPETS = ${SNIPPETS_JSON};
+    var st = { clusterId: "", apiKey: "", controlId: "", controlToken: "", workerId: "", leaseId: "", ctrlOnline: false, pendingCmdId: "" };
+
+    function esc(v) {
+      return String(v == null ? "" : v).replace(/&/g, "&").replace(/</g, "<").replace(/>/g, ">");
+    }
+
+    function showSnippet(key, btn) {
+      document.getElementById("snippet-code").textContent = SNIPPETS[key] || "";
+      var btns = document.querySelectorAll(".tab-btn");
+      for (var i = 0; i < btns.length; i++) btns[i].classList.remove("active");
+      if (btn) btn.classList.add("active");
+    }
+    showSnippet("daemon", document.querySelector(".tab-btn"));
 
     function setBtns(enabled) {
-      var ids = ["b-412", "b-ctrl", "b-hb", "b-wrk", "b-lease", "b-off"];
+      var ids = ["b-412", "b-ctrl", "b-hb", "b-wrk", "b-lease", "b-ack", "b-reclaim", "b-off"];
       for (var i = 0; i < ids.length; i++) {
         var el = document.getElementById(ids[i]);
         if (el) el.disabled = !enabled;
       }
       if (enabled) {
+        document.getElementById("b-412").disabled = Boolean(st.controlId);
+        document.getElementById("b-ctrl").disabled = Boolean(st.controlId);
         document.getElementById("b-hb").disabled = !st.controlToken;
+        document.getElementById("b-wrk").disabled = !st.controlId;
         document.getElementById("b-lease").disabled = !st.workerId;
+        document.getElementById("b-ack").disabled = !st.controlToken || !st.pendingCmdId;
+        document.getElementById("b-reclaim").disabled = !st.leaseId;
         document.getElementById("b-off").disabled = !st.controlId;
       }
+    }
+
+    function renderFleet(fleet) {
+      document.getElementById("pg-cluster-tag").textContent = st.clusterId ? st.clusterId : "Not initialized";
+      document.getElementById("pg-ctrl-tag").textContent = st.controlId
+        ? ("Control: " + (fleet.control_host_online ? "ONLINE" : "OFFLINE"))
+        : "Control: None (Locked)";
+
+      var nodesEl = document.getElementById("rack-nodes");
+      var nodes = fleet.nodes || [];
+      if (!nodes.length) {
+        nodesEl.innerHTML = '<div class="node-row" style="color:var(--muted);">No Mac minis registered yet. Bind a Control Host first.</div>';
+      } else {
+        var html = "";
+        for (var i = 0; i < nodes.length; i++) {
+          var n = nodes[i];
+          var isCtrl = n.role === "control";
+          var statusText = isCtrl ? (fleet.control_host_online ? "ONLINE" : "OFFLINE") : n.status.toUpperCase();
+          var badgeCls = (isCtrl && fleet.control_host_online) || n.status === "online" ? "badge-ok" : (isCtrl ? "badge-err" : "badge-warn");
+          html += '<div class="node-row"><div><span class="node-role ' + (isCtrl ? "role-ctrl" : "role-wrk") + '">' + esc(n.role) + '</span> <strong>' + esc(n.hostname) + '</strong> <span style="color:var(--muted);">(' + esc(n.chip_model) + ' / ' + esc(n.ram_gb) + 'GB)</span></div><span class="badge ' + badgeCls + '">' + esc(statusText) + '</span></div>';
+        }
+        nodesEl.innerHTML = html;
+      }
+
+      var qEl = document.getElementById("rack-queue");
+      var leases = fleet.leases || [];
+      var cmds = fleet.commands || [];
+      if (!leases.length && !cmds.length) {
+        qEl.innerHTML = '<div class="node-row" style="color:var(--muted);">No leases or control commands dispatched yet.</div>';
+      } else {
+        var qHtml = "";
+        for (var j = 0; j < leases.length; j++) {
+          var l = leases[j];
+          var lCls = l.status === "active" ? "badge-ok" : (l.status === "reclaimed" ? "badge" : "badge-warn");
+          qHtml += '<div class="node-row"><div><strong>Lease ' + esc(l.id) + '</strong> <span style="color:var(--muted);">' + esc(l.customer_email) + (l.remote_endpoint ? (" · " + esc(l.remote_endpoint)) : "") + '</span></div><span class="badge ' + lCls + '">' + esc(l.status) + '</span></div>';
+        }
+        for (var k = 0; k < Math.min(cmds.length, 4); k++) {
+          var cm = cmds[k];
+          var cCls = cm.status === "completed" ? "badge-ok" : "badge-warn";
+          qHtml += '<div class="node-row"><div><code>' + esc(cm.action) + '</code> <span style="color:var(--muted);">' + esc(cm.id) + '</span></div><span class="badge ' + cCls + '">' + esc(cm.status) + '</span></div>';
+        }
+        qEl.innerHTML = qHtml;
+      }
+    }
+
+    async function refreshFleet() {
+      if (!st.clusterId || !st.apiKey) return;
+      try {
+        var res = await fetch("/v1/machub/clusters/" + encodeURIComponent(st.clusterId) + "/fleet", {
+          headers: { "Authorization": "Bearer " + st.apiKey }
+        });
+        var data = await res.json();
+        if (data.ok) {
+          st.ctrlOnline = Boolean(data.control_host_online);
+          var cmds = data.commands || [];
+          st.pendingCmdId = "";
+          for (var i = 0; i < cmds.length; i++) {
+            if (cmds[i].status === "queued") { st.pendingCmdId = cmds[i].id; break; }
+          }
+          renderFleet(data);
+        }
+      } catch (e) {}
     }
 
     function setOut(label, cls, ms, data, note) {
@@ -557,10 +959,6 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
       b.textContent = label;
       b.className = "badge " + cls;
       document.getElementById("pg-lat").textContent = ms;
-      document.getElementById("pg-cluster").textContent = st.clusterId ? ("Cluster: " + st.clusterId) : "Cluster: Not initialized";
-      document.getElementById("pg-ctrl").textContent = st.controlId
-        ? ("Control Host: " + st.controlId + (st.ctrlOnline ? " (ONLINE)" : " (OFFLINE)"))
-        : "Control Host: None (Worker onboarding locked)";
       document.getElementById("pg-out").textContent = "// " + note + String.fromCharCode(10) + JSON.stringify(data, null, 2);
     }
 
@@ -580,9 +978,10 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
       setBtns(false);
       try {
         var r = await apiCall("/v1/machub/playground/init", "POST", { "Content-Type": "application/json" });
-        st = { clusterId: r.data.cluster_id || "", apiKey: r.data.demo_api_key || "", controlId: "", controlToken: "", workerId: "", ctrlOnline: false };
+        st = { clusterId: r.data.cluster_id || "", apiKey: r.data.demo_api_key || "", controlId: "", controlToken: "", workerId: "", leaseId: "", ctrlOnline: false, pendingCmdId: "" };
+        await refreshFleet();
         setBtns(true);
-        setOut("200 Cluster Ready", "badge-ok", r.ms, r.data, "HTTP " + r.status + " - Cluster created in pending_control state");
+        setOut("200 Rack Ready", "badge-ok", r.ms, r.data, "HTTP " + r.status + " - Cluster created in pending_control state");
       } catch (e) {
         setOut("Network Error", "badge-err", "-- ms", { error: String(e) }, "Error");
       }
@@ -591,11 +990,14 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
     async function mhAddWorker(hostname) {
       setBtns(false);
       try {
+        var idx = st.workerId ? "-02" : "-01";
+        var hname = hostname.replace(/-01$/, "") + idx;
         var r = await apiCall("/v1/machub/nodes/register", "POST", {
           "Content-Type": "application/json",
           "Authorization": "Bearer " + st.apiKey
-        }, { cluster_id: st.clusterId, role: "worker", hostname: hostname, chip_model: "Apple M4", ram_gb: 24, storage_gb: 512 });
+        }, { cluster_id: st.clusterId, role: "worker", hostname: hname, chip_model: "Apple M4", ram_gb: 24, storage_gb: 512 });
         if (r.status === 200 && r.data.node_id) st.workerId = r.data.node_id;
+        await refreshFleet();
         setBtns(true);
         if (r.status === 412) {
           setOut("412 Control Required", "badge-err", r.ms, r.data, "HTTP 412 - Server blocked worker onboarding without a Control Mac mini");
@@ -618,8 +1020,8 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
         if (r.status === 200) {
           st.controlId = r.data.node_id;
           st.controlToken = r.data.agent_token;
-          st.ctrlOnline = false;
         }
+        await refreshFleet();
         setBtns(true);
         setOut("200 Control Bound", "badge-ok", r.ms, r.data, "HTTP " + r.status + " - Dedicated Control Mac mini bound to cluster");
       } catch (e) {
@@ -635,7 +1037,7 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
           "Content-Type": "application/json",
           "Authorization": "Bearer " + st.controlToken
         }, { load_1m: 0.36, tailscale_ip: "100.64.0.10" });
-        if (r.status === 200) st.ctrlOnline = true;
+        await refreshFleet();
         setBtns(true);
         setOut("200 Control Online", "badge-ok", r.ms, r.data, "HTTP " + r.status + " - Heartbeat accepted & queued commands returned");
       } catch (e) {
@@ -651,14 +1053,64 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
           "Content-Type": "application/json",
           "Authorization": "Bearer " + st.apiKey
         }, { cluster_id: st.clusterId, node_id: st.workerId, customer_email: "renter@machub.co", plan_tier: "monthly", duration_days: 30 });
+        if (r.status === 200 && r.data.lease_id) st.leaseId = r.data.lease_id;
+        await refreshFleet();
         setBtns(true);
         if (r.status === 423) {
           setOut("423 Control Offline", "badge-err", r.ms, r.data, "HTTP 423 - Provisioning locked because Control Mac mini heartbeat expired");
         } else if (r.status === 409) {
-          setOut("409 Node Leased", "badge-warn", r.ms, r.data, "HTTP 409 - Worker already has an active lease");
+          setOut("409 Node Leased", "badge-warn", r.ms, r.data, "HTTP 409 - Worker already has an active lease (reclaim or add another worker)");
         } else {
-          setOut("200 Lease Queued", "badge-ok", r.ms, r.data, "HTTP " + r.status + " - Lease queued for Control Mac mini execution");
+          setOut("200 Lease Queued", "badge-ok", r.ms, r.data, "HTTP " + r.status + " - Lease queued; click Step 7 to simulate Control Host ACK");
         }
+      } catch (e) {
+        setBtns(true);
+        setOut("Network Error", "badge-err", "-- ms", { error: String(e) }, "Error");
+      }
+    }
+
+    async function mhPullAndAck() {
+      setBtns(false);
+      try {
+        var hb = await apiCall("/v1/machub/nodes/heartbeat", "POST", {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + st.controlToken
+        }, { load_1m: 0.44 });
+        var cmds = hb.data.commands || [];
+        if (!cmds.length) {
+          await refreshFleet();
+          setBtns(true);
+          setOut("No Queued Cmds", "badge-warn", hb.ms, hb.data, "No queued commands pending for Control Host");
+          return;
+        }
+        var cmd = cmds[0];
+        var ack = await apiCall("/v1/machub/commands/" + encodeURIComponent(cmd.id) + "/ack", "POST", {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + st.controlToken
+        }, {
+          status: "completed",
+          remote_endpoint: cmd.action === "provision_lease" ? "vnc://100.64.0.21:5900" : undefined,
+          result: { executed_by: "mac-ctrl-m4-01", action: cmd.action }
+        });
+        await refreshFleet();
+        setBtns(true);
+        setOut("200 Command ACKed", "badge-ok", ack.ms, { pulled: cmd, ack: ack.data }, "HTTP " + ack.status + " - Control Host executed " + cmd.action + " & updated lease status");
+      } catch (e) {
+        setBtns(true);
+        setOut("Network Error", "badge-err", "-- ms", { error: String(e) }, "Error");
+      }
+    }
+
+    async function mhReclaimLease() {
+      setBtns(false);
+      try {
+        var r = await apiCall("/v1/machub/leases/" + encodeURIComponent(st.leaseId) + "/reclaim", "POST", {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + st.apiKey
+        });
+        await refreshFleet();
+        setBtns(true);
+        setOut("200 Reclaim Queued", "badge-warn", r.ms, r.data, "HTTP " + r.status + " - Reclaim queued; click Step 7 to ACK wipe on Control Host");
       } catch (e) {
         setBtns(true);
         setOut("Network Error", "badge-err", "-- ms", { error: String(e) }, "Error");
@@ -669,11 +1121,11 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
       setBtns(false);
       try {
         await apiCall("/v1/machub/playground/simulate-offline", "POST", { "Content-Type": "application/json" }, { cluster_id: st.clusterId });
-        st.ctrlOnline = false;
         var r = await apiCall("/v1/machub/leases", "POST", {
           "Content-Type": "application/json",
           "Authorization": "Bearer " + st.apiKey
         }, { cluster_id: st.clusterId, node_id: st.workerId || "mac_dummy", customer_email: "blocked@machub.co", plan_tier: "monthly" });
+        await refreshFleet();
         setBtns(true);
         setOut("423 Control Offline", "badge-err", r.ms, r.data, "HTTP " + r.status + " - Control host heartbeat timed out (>180s), lease blocked");
       } catch (e) {
@@ -681,6 +1133,34 @@ MACHUB_AGENT_TOKEN="mch_control_xxx" node tools/machub-control-agent.mjs</pre>
         setOut("Network Error", "badge-err", "-- ms", { error: String(e) }, "Error");
       }
     }
+
+    document.getElementById("mh-wl").addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var btn = document.getElementById("mh-wl-btn");
+      var msg = document.getElementById("mh-wl-msg");
+      btn.disabled = true;
+      btn.textContent = "Submitting...";
+      try {
+        var res = await fetch("/v1/waitlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("mh-email").value,
+            current_provider: document.getElementById("mh-size").value
+          })
+        });
+        var data = await res.json();
+        msg.style.color = data.ok ? "#34d399" : "#f87171";
+        msg.textContent = data.ok ? "Request received! We will email your MacHub Operator API key & launchd guide shortly." : (data.error || "Error");
+        if (data.ok) document.getElementById("mh-email").value = "";
+      } catch (err) {
+        msg.style.color = "#f87171";
+        msg.textContent = "Network error. Please try again.";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Request Operator Key";
+      }
+    });
   </script>
 </body>
 </html>`;
