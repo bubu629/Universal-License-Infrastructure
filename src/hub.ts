@@ -398,6 +398,24 @@ export function renderHubPage(): string {
             </div>
           </div>
 
+        <div class="card highlight-agent">
+          <div><span class="status-tag tag-preview">Live Sandbox</span></div>
+          <h3>MacHub Fleet Control</h3>
+          <div class="card-domain">machub.aiptv.io · Multi-Mac mini Orchestration</div>
+          <p>
+            Edge control plane for Mac mini rental & hosting providers like machub.co — enforces a dedicated Control Host Mac mini to orchestrate worker fleets, lease provisioning, heartbeats, and recovery.
+          </p>
+          <div class="mini-tags">
+            <span class="mini-tag">Control Host Guard</span>
+            <span class="mini-tag">Lease Provisioning</span>
+            <span class="mini-tag">Zero Inbound Ports</span>
+            <span class="mini-tag">D1 + Edge</span>
+          </div>
+          <div>
+            <a href="https://machub.aiptv.io" class="btn btn-primary btn-sm">Open machub.aiptv.io →</a>
+          </div>
+        </div>
+
           <div class="card">
             <div><span class="status-tag tag-beta">Private Beta</span></div>
             <h3>AI Search Visibility (GEO)</h3>
@@ -472,6 +490,7 @@ export function renderHubPage(): string {
             <select id="hub-interest">
               <option value="hub_license">Universal License (keys.aiptv.io)</option>
               <option value="hub_agent_commerce">Agent Commerce Infrastructure (agents.aiptv.io)</option>
+          <option value="hub_machub">MacHub Fleet Control (machub.aiptv.io)</option>
               <option value="hub_geo">AI Search Visibility (GEO Beta)</option>
               <option value="hub_data_api">Vertical Document Data API</option>
               <option value="hub_general">All New Releases</option>
