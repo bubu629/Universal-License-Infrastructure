@@ -38,13 +38,13 @@ async function requireTenantAuth(c: any, next: any) {
 
 export const agentRoutes = new Hono<{ Bindings: AgentBindings; Variables: AgentVariables }>();
 
-// 0. 公开交互沙盒初始化（严格隔离在 ten_playground，带 KV 限流，不暴露商户密钥）
+// 0. 公开交互沙盒初始化（严格隔离在 ten_playground，带 KV 限流）
 agentRoutes.post("/playground/init", async (c) => {
   const ip = c.req.header("CF-Connecting-IP") || "anon";
   if (c.env.CACHE) {
     const rlKey = `pg_rl:${ip}`;
     const count = Number((await c.env.CACHE.get(rlKey)) || "0");
-    if (count >= 25) {
+    if (count >= 30) {
       return c.json({ ok: false, error: "PLAYGROUND_RATE_LIMITED", message: "Too many sandbox resets. Try again in an hour." }, 429);
     }
     await c.env.CACHE.put(rlKey, String(count + 1), { expirationTtl: 3600 });
@@ -75,6 +75,52 @@ agentRoutes.post("/playground/init", async (c) => {
     spending_limit_cents: 10,
     payment_protocol: "x402",
   });
+});
+
+// 0b. 沙盒模拟充值（仅限 ten_playground 临时凭证）
+agentRoutes.post("/playground/topup", async (c) => {
+  const auth = c.req.header("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return c.json({ ok: false, error: "MISSING_AGENT_TOKEN" }, 401);
+  const tokenHash = await sha256Hex(auth.slice(7).trim());
+  const agent = await c.env.DB.prepare(
+    `SELECT * FROM agent_credentials WHERE agent_token_hash = ? AND tenant_id = 'ten_playground'`
+  ).bind(tokenHash).first<any>();
+  if (!agent) return c.json({ ok: false, error: "SANDBOX_AGENT_NOT_FOUND" }, 404);
+  if (agent.status === "revoked") return c.json({ ok: false, error: "AGENT_REVOKED" }, 403);
+
+  const newCap = Math.min(100, agent.spending_limit_cents + 10);
+  const newCalls = Math.min(50, (agent.call_limit || 8) + 5);
+  await c.env.DB.prepare(
+    `UPDATE agent_credentials SET spending_limit_cents = ?, call_limit = ?, updated_at = ? WHERE id = ?`
+  ).bind(newCap, newCalls, Math.floor(Date.now() / 1000), agent.id).run();
+
+  return c.json({
+    ok: true,
+    sandbox: true,
+    agent_id: agent.id,
+    added_cents: 10,
+    spending_limit_cents: newCap,
+    remaining_cents: Math.max(0, newCap - agent.spending_used_cents),
+    remaining_calls: Math.max(0, newCalls - agent.calls_used),
+    settlement_protocol: agent.payment_protocol,
+  });
+});
+
+// 0c. 沙盒模拟急停熔断（仅限 ten_playground 临时凭证）
+agentRoutes.post("/playground/revoke", async (c) => {
+  const auth = c.req.header("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return c.json({ ok: false, error: "MISSING_AGENT_TOKEN" }, 401);
+  const tokenHash = await sha256Hex(auth.slice(7).trim());
+  const agent = await c.env.DB.prepare(
+    `SELECT id FROM agent_credentials WHERE agent_token_hash = ? AND tenant_id = 'ten_playground'`
+  ).bind(tokenHash).first<any>();
+  if (!agent) return c.json({ ok: false, error: "SANDBOX_AGENT_NOT_FOUND" }, 404);
+
+  await c.env.DB.prepare(
+    `UPDATE agent_credentials SET status = 'revoked', updated_at = ? WHERE id = ?`
+  ).bind(Math.floor(Date.now() / 1000), agent.id).run();
+
+  return c.json({ ok: true, sandbox: true, agent_id: agent.id, status: "revoked", kill_switch: "ENGAGED" });
 });
 
 // 1. 签发 AI Agent 身份凭证与消费护栏（商户调用）
@@ -318,7 +364,7 @@ agentRoutes.post("/authorize", async (c) => {
 });
 
 // ==========================================
-// agents.aiptv.io 正式产品官网（含真机交互沙盒）
+// agents.aiptv.io 正式产品官网（完整生命周期沙盒 + 审计流水 + 对比表）
 // ==========================================
 export function renderAgentLandingPage(): string {
   return `<!doctype html>
@@ -327,7 +373,7 @@ export function renderAgentLandingPage(): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Agent Commerce Infrastructure — Identity, Spending Guardrails &amp; HTTP 402 Metering</title>
-  <meta name="description" content="Edge-native identity, scoped authorization, atomic cent-level spending limits, and HTTP 402 usage metering for autonomous AI Agents calling paid APIs." />
+  <meta name="description" content="Edge-native identity, scoped authorization, atomic cent-level spending limits, instant kill switches, and HTTP 402 usage metering for autonomous AI Agents calling paid APIs." />
   <style>
     :root {
       --bg: #060812;
@@ -399,6 +445,8 @@ export function renderAgentLandingPage(): string {
     .btn-primary:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); }
     .btn-secondary { background: var(--surface-2); color: var(--text); border-color: rgba(148, 163, 184, 0.3); }
     .btn-secondary:hover:not(:disabled) { background: #1f2a47; border-color: rgba(148, 163, 184, 0.45); }
+    .btn-success { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.38); }
+    .btn-success:hover:not(:disabled) { background: rgba(16, 185, 129, 0.24); }
     .btn-danger { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
     .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.24); }
     .btn-sm { padding: 8px 13px; font-size: 13px; }
@@ -436,7 +484,7 @@ export function renderAgentLandingPage(): string {
 
     /* Interactive Playground */
     .playground {
-      max-width: 900px;
+      max-width: 920px;
       margin: 0 auto;
       background: #0a0e1b;
       border: 1px solid var(--border-strong);
@@ -462,7 +510,7 @@ export function renderAgentLandingPage(): string {
     .status-warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
     .status-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
     .pg-body { padding: 20px; }
-    .pg-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 18px; }
+    .pg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
     .budget-panel {
       background: #0f1526; border: 1px solid var(--border); border-radius: 10px;
       padding: 13px 16px; margin-bottom: 16px;
@@ -479,8 +527,26 @@ export function renderAgentLandingPage(): string {
       background: #060912; border: 1px solid var(--border);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12.5px; line-height: 1.6; color: #cbd5e1;
-      white-space: pre-wrap; word-break: break-word; overflow-x: auto; min-height: 150px;
+      white-space: pre-wrap; word-break: break-word;
+      overflow-x: auto; min-height: 150px;
     }
+    .audit-strip {
+      margin-top: 14px;
+      background: #0d1222;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+    .audit-head {
+      font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); font-weight: 700; margin-bottom: 6px;
+    }
+    .audit-list {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px; color: #94a3b8;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .audit-item { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
     /* Sections */
     section { padding: 72px 0; border-top: 1px solid var(--border); }
@@ -514,8 +580,21 @@ export function renderAgentLandingPage(): string {
     .tab-btn.active { background: rgba(139, 92, 246, 0.18); border-color: rgba(168, 85, 247, 0.45); color: #ddd6fe; }
     .code-body {
       margin: 0; padding: 20px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 13px; line-height: 1.62; color: #cbd5e1; overflow-x: auto;
+      font-size: 13px; line-height: 1.62; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; overflow-x: auto;
     }
+
+    /* Comparison Table */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+    th, td { padding: 15px 18px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; background: rgba(255, 255, 255, 0.02); }
+    tr:last-child td { border-bottom: none; }
+    .col-highlight { background: rgba(139, 92, 246, 0.1); color: #fff; font-weight: 600; }
 
     /* Feature Grid & Pricing */
     .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
@@ -588,8 +667,8 @@ export function renderAgentLandingPage(): string {
       <nav class="nav-links">
         <a href="#playground">Live Sandbox</a>
         <a href="#architecture">API Docs</a>
+        <a href="#compare">Compare</a>
         <a href="#pricing">Pricing</a>
-        <a href="#faq">FAQ</a>
         <a href="${KEYS_URL}">License API</a>
       </nav>
       <div class="nav-actions">
@@ -603,7 +682,7 @@ export function renderAgentLandingPage(): string {
     <div class="container hero">
       <div class="pill">
         <span class="dot-live"></span>
-        <span>Live on Cloudflare Edge &middot; Atomic D1 Spending Guardrails + HTTP 402</span>
+        <span>Live on Cloudflare Edge &middot; Atomic D1 Spending Guardrails + HTTP 402 + Kill Switch</span>
       </div>
       <h1>Authorization, Spending Limits &amp; Metering for AI Agents.</h1>
       <p class="hero-sub">
@@ -635,11 +714,13 @@ export function renderAgentLandingPage(): string {
         </div>
         <div class="pg-body">
           <div class="pg-actions">
-            <button type="button" id="btn-pg-init" class="btn btn-primary btn-sm" onclick="pgInit()">1. Issue 10&cent; Sandbox Agent</button>
+            <button type="button" id="btn-pg-init" class="btn btn-primary btn-sm" onclick="pgInit()">1. Issue 10&cent; Agent</button>
             <button type="button" id="btn-pg-spend" class="btn btn-secondary btn-sm" onclick="pgSpend()" disabled>2. Spend 6&cent; (pdf:parse)</button>
-            <button type="button" id="btn-pg-replay" class="btn btn-secondary btn-sm" onclick="pgReplay()" disabled>3. Retry Same req_id (Idempotent)</button>
-            <button type="button" id="btn-pg-scope" class="btn btn-secondary btn-sm" onclick="pgScope()" disabled>4. Forbidden Scope (403)</button>
-            <button type="button" id="btn-pg-cap" class="btn btn-danger btn-sm" onclick="pgOverBudget()" disabled>5. Spend 6&cent; Over Cap (402)</button>
+            <button type="button" id="btn-pg-replay" class="btn btn-secondary btn-sm" onclick="pgReplay()" disabled>3. Retry req_id (0&cent;)</button>
+            <button type="button" id="btn-pg-scope" class="btn btn-secondary btn-sm" onclick="pgScope()" disabled>4. Bad Scope (403)</button>
+            <button type="button" id="btn-pg-cap" class="btn btn-danger btn-sm" onclick="pgOverBudget()" disabled>5. Over Cap (402)</button>
+            <button type="button" id="btn-pg-topup" class="btn btn-success btn-sm" onclick="pgTopup()" disabled>6. Top-Up +10&cent;</button>
+            <button type="button" id="btn-pg-kill" class="btn btn-danger btn-sm" onclick="pgRevoke()" disabled>7. Kill Switch</button>
           </div>
 
           <div class="budget-panel">
@@ -652,8 +733,15 @@ export function renderAgentLandingPage(): string {
             </div>
           </div>
 
-          <pre id="pg-output" class="pg-out">// Click "1. Issue 10c Sandbox Agent" above to mint a real temporary credential on Cloudflare D1.
-// Then test atomic spending deductions, idempotent retries, scope blocking (403), and HTTP 402 budget enforcement live.</pre>
+          <pre id="pg-output" class="pg-out">// Click "1. Issue 10c Agent" above to mint a real temporary credential on Cloudflare D1.
+// Test the full lifecycle: atomic spend -> idempotent retry -> 403 scope block -> 402 over-cap -> +10c top-up -> Kill Switch.</pre>
+
+          <div class="audit-strip">
+            <div class="audit-head">Live Edge Audit Trail (Last 5 Events)</div>
+            <div id="pg-audit" class="audit-list">
+              <div class="audit-item"><span>Waiting for first sandbox request...</span><span>--</span></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -699,29 +787,56 @@ export function renderAgentLandingPage(): string {
       </div>
     </section>
 
-    <section id="guardrails">
+    <section id="compare">
       <div class="container">
         <div class="section-head">
-          <div class="eyebrow">Built For Autonomous Workflows</div>
-          <h2>Why teams put an edge guardrail in front of agents</h2>
+          <div class="eyebrow">Why Edge Guardrails</div>
+          <h2>Built for external paid APIs &amp; MCP tool calls</h2>
+          <p class="section-sub">LLM token caps do not stop an agent from burning thousands of dollars on third-party APIs or data tools.</p>
         </div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>Zero Runaway Loop Bills</h3>
-            <p>LLM agents get stuck in retries. Atomic conditional SQL updates ensure concurrent tool calls can never race past an agent's exact cent cap.</p>
-          </div>
-          <div class="card">
-            <h3>Idempotent Tool Metering</h3>
-            <p>Pass a deterministic <code>request_id</code> per tool call. Timeouts and client retries replay the exact prior decision without double-charging the user.</p>
-          </div>
-          <div class="card">
-            <h3>Instant Kill Switch &amp; Audit Ledger</h3>
-            <p>Revoke any rogue agent in one API call via <code>/revoke</code>, and query every allowed or denied attempt from a tamper-evident D1 audit table.</p>
-          </div>
-          <div class="card">
-            <h3>Unified With keys.aiptv.io</h3>
-            <p>Runs on the same multi-tenant backbone as Universal License Infrastructure — monetize desktop apps for humans and metered APIs for AI agents from one account.</p>
-          </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>LLM Provider Spend Caps</th>
+                <th>Raw Stripe / Crypto Keys</th>
+                <th class="col-highlight">Agent Commerce (Edge)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Protects External Paid APIs / MCP</strong></td>
+                <td>No (tokens only)</td>
+                <td>No per-call guardrails</td>
+                <td class="col-highlight">Yes (Any Tool / Endpoint)</td>
+              </tr>
+              <tr>
+                <td><strong>Atomic Cent-Level Concurrency Cap</strong></td>
+                <td>Delayed (minutes)</td>
+                <td>Risk of race conditions</td>
+                <td class="col-highlight">Atomic D1 SQL Enforcement</td>
+              </tr>
+              <tr>
+                <td><strong>Idempotent Retry Protection</strong></td>
+                <td>Not applicable</td>
+                <td>DIY ledger required</td>
+                <td class="col-highlight">Built-in via request_id</td>
+              </tr>
+              <tr>
+                <td><strong>HTTP 402 + Multi-Protocol Ready</strong></td>
+                <td>No</td>
+                <td>Single vendor lock-in</td>
+                <td class="col-highlight">Stripe, Coinbase &amp; x402</td>
+              </tr>
+              <tr>
+                <td><strong>Instant Kill Switch &amp; Audit Log</strong></td>
+                <td>Account-wide only</td>
+                <td>Manual key rotation</td>
+                <td class="col-highlight">1-Call Per-Agent Revoke</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -799,7 +914,7 @@ export function renderAgentLandingPage(): string {
           </details>
           <details>
             <summary>Can I immediately stop a malfunctioning agent in production?</summary>
-            <p>Yes. Calling <code>POST /v1/agents/credentials/:id/revoke</code> sets the credential to <code>revoked</code> immediately in D1 so the very next tool call is rejected with HTTP 403.</p>
+            <p>Yes. Calling <code>POST /v1/agents/credentials/:id/revoke</code> sets the credential to <code>revoked</code> immediately in D1 so the very next tool call is rejected with HTTP 403 — test button 7 in the sandbox above to see it live.</p>
           </details>
         </div>
       </div>
@@ -846,8 +961,24 @@ export function renderAgentLandingPage(): string {
       capCents: 10,
       remCents: 10,
       remCalls: 8,
-      lastReqId: null
+      lastReqId: null,
+      revoked: false,
+      logs: []
     };
+
+    function pushAudit(action, httpCode, ms, detail) {
+      var ts = new Date().toLocaleTimeString();
+      pgState.logs.unshift({ ts: ts, action: action, code: httpCode, ms: ms, detail: detail });
+      if (pgState.logs.length > 5) pgState.logs.pop();
+      var el = document.getElementById("pg-audit");
+      el.innerHTML = pgState.logs.map(function (item) {
+        var color = item.code === 200 ? "#34d399" : (item.code === 402 ? "#fca5a5" : "#fcd34d");
+        return '<div class="audit-item">'
+          + '<span>[' + item.ts + '] <strong style="color:' + color + '">HTTP ' + item.code + '</strong> ' + item.action + '</span>'
+          + '<span>' + item.detail + ' &middot; ' + item.ms + ' ms</span>'
+          + '</div>';
+      }).join("");
+    }
 
     function setPgUi(statusText, statusClass, latencyMs, payloadObj, httpCode) {
       var st = document.getElementById("pg-status");
@@ -856,13 +987,14 @@ export function renderAgentLandingPage(): string {
       if (latencyMs !== null) {
         document.getElementById("pg-latency").textContent = latencyMs + " ms (Edge)";
       }
-      var pct = Math.max(0, Math.min(100, (pgState.remCents / pgState.capCents) * 100));
+      var pct = pgState.revoked ? 0 : Math.max(0, Math.min(100, (pgState.remCents / pgState.capCents) * 100));
       var bar = document.getElementById("pg-bar-fill");
       bar.style.width = pct + "%";
-      bar.style.background = pct <= 20 ? "#ef4444" : (pct <= 50 ? "#f59e0b" : "linear-gradient(90deg, #8b5cf6, #10b981)");
+      bar.style.background = pgState.revoked || pct <= 20 ? "#ef4444" : (pct <= 50 ? "#f59e0b" : "linear-gradient(90deg, #8b5cf6, #10b981)");
 
       if (pgState.agentId) {
-        document.getElementById("pg-agent-label").textContent = "Agent: " + pgState.agentId + " (Protocol: x402)";
+        document.getElementById("pg-agent-label").textContent =
+          "Agent: " + pgState.agentId + (pgState.revoked ? " [REVOKED]" : " (Protocol: x402)");
         document.getElementById("pg-budget-text").textContent =
           "Remaining: " + pgState.remCents + "c / " + pgState.capCents + "c  |  Calls Left: " + pgState.remCalls;
       }
@@ -874,6 +1006,8 @@ export function renderAgentLandingPage(): string {
       document.getElementById("btn-pg-spend").disabled = !enabled;
       document.getElementById("btn-pg-scope").disabled = !enabled;
       document.getElementById("btn-pg-cap").disabled = !enabled;
+      document.getElementById("btn-pg-topup").disabled = !enabled;
+      document.getElementById("btn-pg-kill").disabled = !enabled;
       document.getElementById("btn-pg-replay").disabled = !(enabled && pgState.lastReqId);
     }
 
@@ -893,7 +1027,10 @@ export function renderAgentLandingPage(): string {
           pgState.remCents = data.spending_limit_cents;
           pgState.remCalls = data.call_limit;
           pgState.lastReqId = null;
+          pgState.revoked = false;
+          pgState.logs = [];
           setPlaygroundButtons(true);
+          pushAudit("Mint Sandbox Agent", res.status, ms, "Cap 10c");
           setPgUi("200 OK - Sandbox Ready", "status-ok", ms, data, res.status);
         } else {
           setPgUi("HTTP " + res.status, "status-err", ms, data, res.status);
@@ -902,11 +1039,11 @@ export function renderAgentLandingPage(): string {
         setPgUi("Network Error", "status-err", null, { error: String(e) }, 0);
       } finally {
         btn.disabled = false;
-        btn.textContent = "Reset 10c Sandbox Agent";
+        btn.textContent = "Reset 10c Agent";
       }
     }
 
-    async function callAuthorize(scope, costCents, reqId, labelOk) {
+    async function callAuthorize(scope, costCents, reqId, labelOk, auditName) {
       if (!pgState.token) return;
       var t0 = performance.now();
       try {
@@ -927,8 +1064,9 @@ export function renderAgentLandingPage(): string {
         if (typeof data.remaining_cents === "number") pgState.remCents = data.remaining_cents;
         if (typeof data.remaining_calls === "number") pgState.remCalls = data.remaining_calls;
         var cls = res.status === 200 ? "status-ok" : (res.status === 402 ? "status-err" : "status-warn");
-        var txt = res.status === 200 ? labelOk : (res.status === 402 ? "402 Payment Required (Blocked)" : "403 Scope Forbidden");
+        var txt = res.status === 200 ? labelOk : (res.status === 402 ? "402 Payment Required (Blocked)" : ("403 " + (data.error || "Forbidden")));
         setPlaygroundButtons(true);
+        pushAudit(auditName, res.status, ms, data.idempotent_replay ? "0c replay" : (res.status === 200 ? ("-" + costCents + "c") : (data.error || "blocked")));
         setPgUi(txt, cls, ms, data, res.status);
       } catch (e) {
         setPgUi("Network Error", "status-err", null, { error: String(e) }, 0);
@@ -937,20 +1075,65 @@ export function renderAgentLandingPage(): string {
 
     function pgSpend() {
       pgState.lastReqId = "req_" + Date.now();
-      callAuthorize("pdf:parse", 6, pgState.lastReqId, "200 Allowed (-6c)");
+      callAuthorize("pdf:parse", 6, pgState.lastReqId, "200 Allowed (-6c)", "Authorize pdf:parse");
     }
 
     function pgReplay() {
       if (!pgState.lastReqId) return;
-      callAuthorize("pdf:parse", 6, pgState.lastReqId, "200 Idempotent Replay (0c extra)");
+      callAuthorize("pdf:parse", 6, pgState.lastReqId, "200 Idempotent Replay (0c)", "Idempotent Replay");
     }
 
     function pgScope() {
-      callAuthorize("admin:delete", 1, "req_scope_" + Date.now(), "200 Allowed");
+      callAuthorize("admin:delete", 1, "req_scope_" + Date.now(), "200 Allowed", "Scope admin:delete");
     }
 
     function pgOverBudget() {
-      callAuthorize("pdf:parse", 6, "req_cap_" + Date.now(), "200 Allowed");
+      callAuthorize("pdf:parse", 6, "req_cap_" + Date.now(), "200 Allowed", "Over-Cap Spend 6c");
+    }
+
+    async function pgTopup() {
+      if (!pgState.token) return;
+      var t0 = performance.now();
+      try {
+        var res = await fetch("/v1/agents/playground/topup", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + pgState.token }
+        });
+        var data = await res.json();
+        var ms = Math.round(performance.now() - t0);
+        if (data.ok) {
+          pgState.capCents = data.spending_limit_cents;
+          pgState.remCents = data.remaining_cents;
+          pgState.remCalls = data.remaining_calls;
+          pushAudit("Top-Up (+10c x402)", res.status, ms, "Bal " + pgState.remCents + "c");
+          setPgUi("200 Topped Up (+10c)", "status-ok", ms, data, res.status);
+        } else {
+          pushAudit("Top-Up Failed", res.status, ms, data.error || "blocked");
+          setPgUi("HTTP " + res.status + " " + (data.error || ""), "status-err", ms, data, res.status);
+        }
+      } catch (e) {
+        setPgUi("Network Error", "status-err", null, { error: String(e) }, 0);
+      }
+    }
+
+    async function pgRevoke() {
+      if (!pgState.token) return;
+      var t0 = performance.now();
+      try {
+        var res = await fetch("/v1/agents/playground/revoke", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + pgState.token }
+        });
+        var data = await res.json();
+        var ms = Math.round(performance.now() - t0);
+        if (data.ok) {
+          pgState.revoked = true;
+          pushAudit("Kill Switch Engaged", res.status, ms, "status=revoked");
+          setPgUi("Kill Switch Engaged (Revoked)", "status-err", ms, data, res.status);
+        }
+      } catch (e) {
+        setPgUi("Network Error", "status-err", null, { error: String(e) }, 0);
+      }
     }
 
     var SNIPPETS = {
@@ -988,7 +1171,7 @@ export function renderAgentLandingPage(): string {
         "curl -X POST ${API_BASE}/v1/agents/credentials/agt_6451796b/topup \\\\",
         "  -H 'Authorization: Bearer YOUR_TENANT_API_KEY' \\\\",
         "  -H 'Content-Type: application/json' \\\\",
-        "  -d '{\\\"add_cents\\\": 5000, \\\"add_calls\\\": 1000}'",
+        "  -d '{\\"add_cents\\": 5000, \\"add_calls\\": 1000}'",
         "",
         "# Emergency Kill Switch: revoke a runaway agent instantly",
         "curl -X POST ${API_BASE}/v1/agents/credentials/agt_6451796b/revoke \\\\",
