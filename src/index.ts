@@ -29,6 +29,29 @@ type Variables = {
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+function whiteLabelPlatformHtml(html: string): string {
+  const hideCrossLinks = '<style>a[href*="keys.aiptv.io"],a[href*="agents.aiptv.io"],a[href*="github.com"]{display:none!important;}</style>';
+  let out = html
+    .replaceAll("AIPTV.io", "machub.co")
+    .replace(/href=(["'])https:\/\/aiptv\.io\/?\1/g, "href=$1https://machub.co$1")
+    .replace(/>(\s*)aiptv\.io(\s*)</gi, ">$1machub.co$2<")
+    .replace(/(mailto:)?[a-z0-9._-]+@aiptv\.io/gi, (_, p1) => (p1 || "") + "support@machub.co")
+    .replaceAll("Native share with keys.aiptv.io (0% cut)", "Native billing & license API (0% cut)")
+    .replaceAll("与 keys.aiptv.io 原生互通（0% 抽成）", "原生计费与授权互通（0% 抽成）")
+    .replaceAll("Includes keys.aiptv.io &amp; agents.aiptv.io Pro", "Includes full MacHub Pro suite")
+    .replaceAll("Includes keys.aiptv.io & agents.aiptv.io Pro", "Includes full MacHub Pro suite")
+    .replaceAll("同步包含 keys.aiptv.io 与 agents.aiptv.io 专业版", "同步包含完整 MacHub 专业版能力")
+    .replaceAll("on agents.aiptv.io", "for AI automation")
+    .replace(/AIPTV(?=\s)/g, "MacHub");
+  out = out
+    .split(/(<script[\s\S]*?<\/script>)/gi)
+    .map((part) => (/^<script/i.test(part) ? part : part.replace(/<a\b[^>]*href=(["'])[^"']*github\.com[^"']*\1[^>]*>[\s\S]*?<\/a>/gi, "")))
+    .join("");
+  if (out.includes("</head>")) {
+    out = out.replace("</head>", hideCrossLinks + "\n</head>");
+  }
+  return out;
+}
 function isMacHubHost(host: string): boolean {
   const h = host.split(":")[0].toLowerCase();
   return h === "platform.machub.co" || h.startsWith("machub.");
@@ -92,12 +115,7 @@ app.use("*", async (c, next) => {
     if (isHtml) body = injectBilingualSupport(body);
     if (isPlatformMirror) {
       body = body.replaceAll("machub.aiptv.io", "platform.machub.co");
-      if (ct.includes("text/html")) {
-        body = body
-          .replaceAll("AIPTV.io", "machub.co")
-          .replace(/href=(["'])https:\/\/aiptv\.io\/?\1/g, "href=$1https://machub.co$1")
-          .replace(/>(\s*)aiptv\.io(\s*)</g, ">$1machub.co$2<");
-      }
+      if (ct.includes("text/html")) body = whiteLabelPlatformHtml(body);
     }
     const headers = new Headers(c.res.headers);
     headers.delete("content-length");
