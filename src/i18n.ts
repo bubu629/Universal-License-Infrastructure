@@ -705,7 +705,13 @@ const I18N_SNIPPET = `<script id="aiptv-i18n">${RUNTIME_SCRIPT
   .replace("__REGEX__", JSON.stringify(REGEX_RULES).replace(/</g, "\\u003c"))}</script>`;
 
 export function injectBilingualSupport(html: string): string {
-  if (!html || html.includes('id="aiptv-i18n"')) return html;
+  if (!html) return html;
+  if (html.includes('data-ssr-i18n="1"')) {
+    return html.includes("</body>")
+      ? html.replace("</body>", `${PORTAL_WIDGET_SNIPPET}\n</body>`)
+      : html + PORTAL_WIDGET_SNIPPET;
+  }
+  if (html.includes('id="aiptv-i18n"')) return html;
   const payload = `${I18N_SNIPPET}\n${PORTAL_WIDGET_SNIPPET}`;
   if (html.includes("</body>")) {
     return html.replace("</body>", `${payload}\n</body>`);

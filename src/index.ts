@@ -9,6 +9,7 @@ import { machubPortalApiRoutes, renderCustomerPortalPage } from "./machub_portal
 import { machubRoutes, renderMacHubPage } from "./machub";
 import { renderMacHubConsolePage } from "./machub_console";
 import { injectBilingualSupport } from "./i18n";
+import { resolveLang, buildLangCookie } from "./i18n_ssr";
 import { feedbackRoutes } from "./feedback";
 import { geminiRoutes } from "./gemini";
 import { prodRoutes, handlePlatformStripeWebhook, renderKeysConsolePage, renderAgentsConsolePage, renderAdminConsolePage } from "./prod_suite";
@@ -86,10 +87,14 @@ app.use("*", async (c, next) => {
 
 app.get("/", (c) => {
   const host = (c.req.header("host") || "").toLowerCase();
-  if (host.startsWith("keys.")) return c.html(renderLandingPage());
-  if (host.startsWith("agents.")) return c.html(renderAgentLandingPage());
   if (host.startsWith("machub.")) return c.html(renderMacHubPage());
-  return c.html(renderHubPage());
+  const { lang, explicit } = resolveLang(c.req.raw);
+  c.header("Vary", "Cookie, Accept-Language");
+  c.header("Cache-Control", "private, no-cache");
+  if (explicit) c.header("Set-Cookie", buildLangCookie(lang, c.req.raw));
+  if (host.startsWith("keys.")) return c.html(renderLandingPage(lang));
+  if (host.startsWith("agents.")) return c.html(renderAgentLandingPage(lang));
+  return c.html(renderHubPage(lang));
 });
 
 app.route("/v1/agents", agentRoutes);

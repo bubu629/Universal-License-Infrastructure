@@ -47,7 +47,7 @@ feedbackRoutes.post("/", async (c) => {
     const html = [
       `<h3>New Feedback Ticket: ${id}</h3>`, `<p><strong>Page:</strong> ${siteHost}${pagePath} (${lang})</p>`,
       `<p><strong>Category:</strong> ${category}</p>`, `<p><strong>Contact:</strong> ${contact || "Anonymous"}</p>`,
-      `<pre>${message.replace(/</g, "<")}</pre>`, ].join(""); c.executionCtx.waitUntil( fetch("https://api.resend.com/emails", { method: "POST", headers: { "Authorization": `Bearer ${c.env.RESEND_API_KEY}`,
+      `<pre>${message.replace(/</g, "&lt;")}</pre>`, ].join(""); c.executionCtx.waitUntil( fetch("https://api.resend.com/emails", { method: "POST", headers: { "Authorization": `Bearer ${c.env.RESEND_API_KEY}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
