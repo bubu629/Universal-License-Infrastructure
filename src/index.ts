@@ -29,6 +29,10 @@ type Variables = {
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+function isMacHubHost(host: string): boolean {
+  const h = host.split(":")[0].toLowerCase();
+  return h === "platform.machub.co" || h.startsWith("machub.");
+}
 app.use("/v1/*", cors());
 
 async function sha256Hex(input: string): Promise<string> {
@@ -74,20 +78,28 @@ async function requireTenantAuth(c: any, next: any) {
 
 app.use("*", async (c, next) => {
   await next();
-  if (c.req.method === "GET" && c.res.status === 200) {
-    const ct = c.res.headers.get("content-type") || "";
-    if (ct.includes("text/html")) {
-      const html = await c.res.text();
-      const headers = new Headers(c.res.headers);
-      headers.delete("content-length");
-      c.res = new Response(injectBilingualSupport(html), { status: 200, headers });
-    }
+  const host = (c.req.header("host") || "").split(":")[0].toLowerCase();
+  const ct = c.res.headers.get("content-type") || "";
+  const isHtml = c.req.method === "GET" && c.res.status === 200 && ct.includes("text/html");
+  const isPlatformMirror =
+    host === "platform.machub.co" &&
+    c.res.status !== 204 &&
+    c.res.status !== 304 &&
+    (ct.includes("text/html") || ct.includes("application/json") || ct.includes("text/x-shellscript"));
+
+  if (isHtml || isPlatformMirror) {
+    let body = await c.res.text();
+    if (isHtml) body = injectBilingualSupport(body);
+    if (isPlatformMirror) body = body.replaceAll("machub.aiptv.io", "platform.machub.co");
+    const headers = new Headers(c.res.headers);
+    headers.delete("content-length");
+    c.res = new Response(body, { status: c.res.status, headers });
   }
 });
 
 app.get("/", (c) => {
   const host = (c.req.header("host") || "").toLowerCase();
-  if (host.startsWith("machub.")) return c.html(renderMacHubPage());
+  if (isMacHubHost(host)) return c.html(renderMacHubPage());
   const { lang, explicit } = resolveLang(c.req.raw);
   c.header("Vary", "Cookie, Accept-Language");
   c.header("Cache-Control", "private, no-cache");
@@ -108,7 +120,7 @@ app.get("/console", (c) => {
   const host = (c.req.header("host") || "").toLowerCase();
   if (host.startsWith("keys.")) return c.html(renderKeysConsolePage());
   if (host.startsWith("agents.")) return c.html(renderAgentsConsolePage());
-  if (host.startsWith("machub.")) return c.html(renderMacHubConsolePage());
+  if (isMacHubHost(host)) return c.html(renderMacHubConsolePage());
   return c.html(renderKeysConsolePage());
 });
 app.get("/admin", (c) => c.html(renderAdminConsolePage()));
