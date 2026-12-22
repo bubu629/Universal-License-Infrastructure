@@ -1033,7 +1033,7 @@ export function renderMacHubPage(): string {
     <section id="quickstart">
       <div class="sec-eyebrow">OPERATOR QUICKSTART</div>
       <h2 class="sec-title">Deploy Your Control Host in Under 2 Minutes</h2>
-      <p class="sec-sub">Zero external dependencies on macOS. Works with Node.js 20+ and Apple Silicon Mac mini (M1/M2/M4).</p>
+      <p class="sec-sub">Zero external dependencies on macOS. Native support for all Apple Silicon Mac mini (M1–M6 & future M-Series).</p>
       <div class="tabs">
         <button type="button" class="tab-btn active" onclick="showSnippet('daemon', this)">1. Control Daemon (launchd)</button>
         <button type="button" class="tab-btn" onclick="showSnippet('bootstrap', this)">2. Rack & Control Bind</button>
@@ -1073,7 +1073,7 @@ export function renderMacHubPage(): string {
               <td>Hardware Economics</td>
               <td>Own Mac minis</td>
               <td>~$1.08+/hr ($780+/mo min 24h)</td>
-              <td class="hl-col">Bring your own M4 Mac minis ($0 markup)</td>
+              <td class="hl-col">Bring your own Apple Silicon Mac minis ($0 markup)</td>
             </tr>
             <tr>
               <td>Lease Lifecycle & Reclaim Queue</td>
