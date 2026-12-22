@@ -90,7 +90,15 @@ app.use("*", async (c, next) => {
   if (isHtml || isPlatformMirror) {
     let body = await c.res.text();
     if (isHtml) body = injectBilingualSupport(body);
-    if (isPlatformMirror) body = body.replaceAll("machub.aiptv.io", "platform.machub.co");
+    if (isPlatformMirror) {
+      body = body.replaceAll("machub.aiptv.io", "platform.machub.co");
+      if (ct.includes("text/html")) {
+        body = body
+          .replaceAll("AIPTV.io", "machub.co")
+          .replace(/href=(["'])https:\/\/aiptv\.io\/?\1/g, "href=$1https://machub.co$1")
+          .replace(/>(\s*)aiptv\.io(\s*)</g, ">$1machub.co$2<");
+      }
+    }
     const headers = new Headers(c.res.headers);
     headers.delete("content-length");
     c.res = new Response(body, { status: c.res.status, headers });
