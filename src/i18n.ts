@@ -706,6 +706,7 @@ const I18N_SNIPPET = `<script id="aiptv-i18n">${RUNTIME_SCRIPT
 
 export function injectBilingualSupport(html: string): string {
   if (!html) return html;
+  if (html.includes('data-ssr-i18n="1"') && html.includes('data-no-widget="1"')) return html;
   if (html.includes('data-ssr-i18n="1"')) {
     return html.includes("</body>")
       ? html.replace("</body>", `${PORTAL_WIDGET_SNIPPET}\n</body>`)

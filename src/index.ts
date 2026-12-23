@@ -36,17 +36,32 @@ function whiteLabelPlatformHtml(html: string): string {
     .replace(/href=(["'])https:\/\/aiptv\.io\/?\1/g, "href=$1https://machub.co$1")
     .replace(/>(\s*)aiptv\.io(\s*)</gi, ">$1machub.co$2<")
     .replace(/(mailto:)?[a-z0-9._-]+@aiptv\.io/gi, (_, p1) => (p1 || "") + "support@machub.co")
+    .replaceAll("*.aiptv.io", "platform.machub.co")
+    .replaceAll("git clone https://github.com/bubu629/Universal-License-Infrastructure.git", "# Use the 1-Click Installer inside https://platform.machub.co/console")
+    .replaceAll("cd Universal-License-Infrastructure", "# Auto-configures Apple Silicon power, SSH trust & launchd daemon")
     .replaceAll("Native share with keys.aiptv.io (0% cut)", "Native billing & license API (0% cut)")
     .replaceAll("与 keys.aiptv.io 原生互通（0% 抽成）", "原生计费与授权互通（0% 抽成）")
     .replaceAll("Includes keys.aiptv.io &amp; agents.aiptv.io Pro", "Includes full MacHub Pro suite")
     .replaceAll("Includes keys.aiptv.io & agents.aiptv.io Pro", "Includes full MacHub Pro suite")
     .replaceAll("同步包含 keys.aiptv.io 与 agents.aiptv.io 专业版", "同步包含完整 MacHub 专业版能力")
     .replaceAll("on agents.aiptv.io", "for AI automation")
+    .replaceAll("All machub.co Portals", "MacHub Portals")
+    .replaceAll("machub.co Gemini AI Copilot", "MacHub AI Copilot")
+    .replaceAll("machub.co Gemini 智能助手", "MacHub AI 智能助手")
     .replace(/AIPTV(?=\s)/g, "MacHub");
+
+  // 移除非 <script> 区域中的 keys.aiptv.io / agents.aiptv.io / github.com 超链接并清理残留分隔符
   out = out
     .split(/(<script[\s\S]*?<\/script>)/gi)
-    .map((part) => (/^<script/i.test(part) ? part : part.replace(/<a\b[^>]*href=(["'])[^"']*github\.com[^"']*\1[^>]*>[\s\S]*?<\/a>/gi, "")))
+    .map((part) => {
+      if (/^<script/i.test(part)) return part;
+      return part
+        .replace(/<a\b[^>]*href=(["'])[^"']*(?:keys\.aiptv\.io|agents\.aiptv\.io|github\.com)[^"']*\1[^>]*>[\s\S]*?<\/a>/gi, "")
+        .replace(/(\s*(?:·|&middot;)\s*){2,}/g, " · ")
+        .replace(/\s*(?:·|&middot;)\s*(<\/span>|<\/div>)/g, "$1");
+    })
     .join("");
+
   if (out.includes("</head>")) {
     out = out.replace("</head>", hideCrossLinks + "\n</head>");
   }
@@ -114,7 +129,7 @@ app.use("*", async (c, next) => {
     let body = await c.res.text();
     if (isHtml) body = injectBilingualSupport(body);
     if (isPlatformMirror) {
-      body = body.replaceAll("machub.aiptv.io", "platform.machub.co");
+      body = body.replaceAll("machub.aiptv.io", "platform.machub.co").replace(/(?:licenses|ops|machub-playground)@aiptv\.io/gi, "support@machub.co");
       if (ct.includes("text/html")) body = whiteLabelPlatformHtml(body);
     }
     const headers = new Headers(c.res.headers);
@@ -149,7 +164,13 @@ app.get("/console", (c) => {
   if (isMacHubHost(host)) return c.html(renderMacHubConsolePage());
   return c.html(renderKeysConsolePage());
 });
-app.get("/admin", (c) => c.html(renderAdminConsolePage()));
+app.get("/admin", (c) => {
+  const { lang, explicit } = resolveLang(c.req.raw);
+  c.header("Vary", "Cookie, Accept-Language");
+  c.header("Cache-Control", "private, no-cache");
+  if (explicit) c.header("Set-Cookie", buildLangCookie(lang, c.req.raw));
+  return c.html(renderAdminConsolePage(lang));
+});
 app.route("/v1/prod", prodRoutes);
 app.post("/v1/webhooks/platform/stripe", handlePlatformStripeWebhook);
 

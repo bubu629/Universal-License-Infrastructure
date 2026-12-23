@@ -497,11 +497,29 @@ prodRoutes.post("/agents/credentials/:id/reactivate", requireTenantAuth, async (
 
 // ===================== 3. 平台总控后台接口 (/admin) =====================
 
+function isSystemSandboxTenant(id: string, email?: string): boolean {
+  if (isPlaygroundTenant(id)) return true;
+  const e = String(email || "").toLowerCase();
+  return (
+    id === "ten_playground" ||
+    id === "ten_lic_playground" ||
+    id === "ten_machub_playground" ||
+    e.includes("playground@aiptv.io")
+  );
+}
+
+function isTestTenant(id: string, name?: string, email?: string): boolean {
+  if (isSystemSandboxTenant(id, email)) return true;
+  const e = String(email || "").toLowerCase();
+  const n = String(name || "").toLowerCase();
+  return e === "test@aiptv.io" || n === "smoke test";
+}
+
 prodRoutes.get("/admin/overview", async (c) => {
   const denied = requireAdmin(c);
   if (denied) return denied;
 
-  const [tenants, waitlist, feedback, founding] = await Promise.all([
+  const [tenants, waitlist, feedback, founding, deliveries, payments] = await Promise.all([
     c.env.DB.prepare(
       `SELECT t.id, t.name, t.email, t.plan, t.created_at,
         (SELECT COUNT(*) FROM entitlements e WHERE e.tenant_id = t.id) AS license_count,
@@ -518,21 +536,88 @@ prodRoutes.get("/admin/overview", async (c) => {
        FROM feedback_tickets ORDER BY created_at DESC LIMIT 100`
     ).all<any>(),
     getFoundingStatus(c.env.DB),
+    c.env.DB.prepare(
+      `SELECT id, tenant_id, entitlement_id, channel, recipient, status, error_message, sent_at
+       FROM delivery_logs ORDER BY sent_at DESC LIMIT 80`
+    ).all<any>().catch(() => ({ results: [] })),
+    c.env.DB.prepare(
+      `SELECT id, tenant_id, provider, provider_event_id, event_type, external_order_id, customer_email, status
+       FROM payment_events ORDER BY rowid DESC LIMIT 60`
+    ).all<any>().catch(() => ({ results: [] })),
   ]);
+
+  const enrichedTenants = (tenants.results || []).map((t: any) => ({
+    ...t,
+    is_sandbox: isSystemSandboxTenant(t.id, t.email),
+    is_test: isTestTenant(t.id, t.name, t.email),
+  }));
 
   return c.json({
     ok: true,
     founding,
-    tenants: tenants.results || [],
+    tenants: enrichedTenants,
     waitlist: waitlist.results || [],
     feedback: feedback.results || [],
+    deliveries: deliveries.results || [],
+    payments: payments.results || [],
   });
+});
+
+prodRoutes.get("/admin/tenants/:id/details", async (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  const tenantId = c.req.param("id");
+  const tenant = await c.env.DB.prepare(
+    `SELECT id, name, email, plan, created_at FROM tenants WHERE id = ?`
+  ).bind(tenantId).first<any>();
+  if (!tenant) return c.json({ ok: false, error: "TENANT_NOT_FOUND" }, 404);
+
+  const [deliveries, entitlements, payments] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id, entitlement_id, channel, recipient, status, error_message, sent_at
+       FROM delivery_logs WHERE tenant_id = ? OR recipient = ? ORDER BY sent_at DESC LIMIT 30`
+    ).bind(tenantId, tenant.email).all<any>().catch(() => ({ results: [] })),
+    c.env.DB.prepare(
+      `SELECT id, license_key, customer_email, source_provider, status, active_activations_count, max_activations, expires_at, created_at
+       FROM entitlements WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 30`
+    ).bind(tenantId).all<any>().catch(() => ({ results: [] })),
+    c.env.DB.prepare(
+      `SELECT id, provider, provider_event_id, event_type, external_order_id, customer_email, status
+       FROM payment_events WHERE tenant_id = ? OR customer_email = ? ORDER BY rowid DESC LIMIT 20`
+    ).bind(tenantId, tenant.email).all<any>().catch(() => ({ results: [] })),
+  ]);
+
+  return c.json({
+    ok: true,
+    tenant,
+    deliveries: deliveries.results || [],
+    entitlements: entitlements.results || [],
+    payments: payments.results || [],
+  });
+});
+
+prodRoutes.post("/admin/tenants/:id/name", async (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  const tenantId = c.req.param("id");
+  if (isSystemSandboxTenant(tenantId)) {
+    return c.json({ ok: false, error: "SANDBOX_TENANT_PROTECTED" }, 403);
+  }
+  const body = await c.req.json<{ name?: string }>().catch(() => ({} as any));
+  const name = (body.name || "").trim().slice(0, 80);
+  if (!name) return c.json({ ok: false, error: "NAME_REQUIRED" }, 400);
+  const res = await c.env.DB.prepare(`UPDATE tenants SET name = ? WHERE id = ?`).bind(name, tenantId).run();
+  if (!res.meta.changes) return c.json({ ok: false, error: "TENANT_NOT_FOUND" }, 404);
+  return c.json({ ok: true, tenant_id: tenantId, name });
 });
 
 prodRoutes.post("/admin/tenants/:id/plan", async (c) => {
   const denied = requireAdmin(c);
   if (denied) return denied;
   const tenantId = c.req.param("id");
+  if (isSystemSandboxTenant(tenantId)) {
+    return c.json({ ok: false, error: "SANDBOX_TENANT_PROTECTED", message: "System playground tenants are locked." }, 403);
+  }
   const body = await c.req.json<{ plan?: string }>().catch(() => ({} as any));
   const plan = normalizePlan(body.plan);
   const res = await c.env.DB.prepare(`UPDATE tenants SET plan = ? WHERE id = ?`).bind(plan, tenantId).run();
@@ -544,6 +629,9 @@ prodRoutes.post("/admin/tenants/:id/rotate-key", async (c) => {
   const denied = requireAdmin(c);
   if (denied) return denied;
   const tenantId = c.req.param("id");
+  if (isSystemSandboxTenant(tenantId)) {
+    return c.json({ ok: false, error: "SANDBOX_TENANT_PROTECTED", message: "System playground tenants are locked." }, 403);
+  }
   const tenant = await c.env.DB.prepare(`SELECT id, name, email FROM tenants WHERE id = ?`).bind(tenantId).first<any>();
   if (!tenant) return c.json({ ok: false, error: "TENANT_NOT_FOUND" }, 404);
 
@@ -1514,271 +1602,4 @@ export function renderAgentsConsolePage(): string {
 
 // ===================== 8. AIPTV.IO/ADMIN 平台总控后台 =====================
 
-export function renderAdminConsolePage(): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>AIPTV.io Platform Admin</title>
-  <style>${CONSOLE_CSS}</style>
-</head>
-<body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a href="/" class="brand"><span class="mark">A</span><span>AIPTV.io Platform Admin</span></a>
-      <nav class="switcher">
-        <a href="https://keys.aiptv.io/console" class="sw-link">Keys Console</a>
-        <a href="https://agents.aiptv.io/console" class="sw-link">Agents Console</a>
-        <a href="https://machub.aiptv.io/console" class="sw-link">MacHub Console</a>
-        <a href="https://aiptv.io/" class="sw-link">Hub</a>
-      </nav>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <button type="button" id="btn-refresh" class="btn btn-secondary btn-sm hidden">Refresh</button>
-        <button type="button" id="btn-logout" class="btn btn-danger btn-sm hidden">Sign Out</button>
-      </div>
-    </div>
-  </header>
-
-  <main class="wrap">
-    <div id="auth-view" class="card auth-box">
-      <h1>Platform Admin Login</h1>
-      <p>Enter your Cloudflare Worker <code>ADMIN_SECRET</code> to manage Founding 100 seats, Pro & Enterprise tiers, waitlist leads, and customer feedback tickets.</p>
-      <div class="form-row">
-        <input type="password" id="sec-input" placeholder="adm_..." style="flex:1;min-width:240px;" />
-        <button type="button" id="btn-login" class="btn btn-primary">Unlock Admin</button>
-      </div>
-      <div id="auth-err" style="color:#f87171;font-size:13px;margin-top:12px;min-height:18px;"></div>
-    </div>
-
-    <div id="app-view" class="hidden">
-      <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">Founding 100 Seats</div><div class="kpi-val" id="ad-founding" style="color:#34d399;">0 / 100</div></div>
-        <div class="kpi"><div class="kpi-label">Paid (Pro / Ent)</div><div class="kpi-val" id="ad-paid" style="color:#60a5fa;">0</div></div>
-        <div class="kpi"><div class="kpi-label">Total Tenants</div><div class="kpi-val" id="ad-tenants">0</div></div>
-        <div class="kpi"><div class="kpi-label">Open Feedback</div><div class="kpi-val" id="ad-fb" style="color:#fbbf24;">0</div></div>
-      </div>
-
-      <div id="op-reveal" class="banner-ok hidden">
-        <div class="sec-head" style="margin-bottom:6px;">
-          <strong>Unified Production Operator Provisioned (Keys + Agents + MacHub)</strong>
-          <button type="button" id="btn-hide-op" class="btn btn-secondary btn-sm">Dismiss</button>
-        </div>
-        <pre id="op-reveal-text"></pre>
-        <div style="margin-top:8px;">
-          <button type="button" id="btn-copy-op" class="btn btn-green btn-sm">Copy API Key</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="sec-head"><h3>One-Click Provision Customer (All 3 Services + Welcome Email)</h3></div>
-        <div class="form-row">
-          <input type="text" id="op-name" placeholder="Company / Operator name" style="min-width:180px;" />
-          <input type="email" id="op-email" placeholder="founder@company.com" style="min-width:200px;" />
-          <select id="op-plan">
-            <option value="founding">FOUNDING 100 (Unlimited Free)</option>
-            <option value="pro">PRO (Paid Tier 1)</option>
-            <option value="enterprise">ENTERPRISE (Paid Tier 2)</option>
-            <option value="free">FREE (10 Mac mini Cap)</option>
-          </select>
-          <input type="text" id="op-cluster" placeholder="Optional MacHub rack (e.g. rack-01)" style="min-width:190px;" />
-          <button type="button" id="btn-prov-op" class="btn btn-green">Provision & Email Key</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="sec-head"><h3>Customer Feedback Tickets</h3></div>
-        <div id="fb-list"></div>
-      </div>
-
-      <div class="grid-2">
-        <div class="card">
-          <div class="sec-head"><h3>Tenants Directory</h3></div>
-          <div id="ten-list"></div>
-        </div>
-        <div class="card">
-          <div class="sec-head"><h3>Waitlist & Onboarding Requests</h3></div>
-          <div id="wl-list"></div>
-        </div>
-      </div>
-    </div>
-  </main>
-  <div id="toast" class="toast"></div>
-
-  <script>
-    var STORE = "aiptv_admin_secret";
-    var st = { secret: "", data: null, lastKey: "" };
-
-    function esc(v) {
-      return String(v == null ? "" : v).replace(/&/g, "&" + "amp;").replace(/</g, "&" + "lt;").replace(/>/g, "&" + "gt;").replace(/"/g, "&" + "quot;");
-    }
-    function toast(msg) {
-      var el = document.getElementById("toast");
-      el.textContent = msg; el.style.display = "block";
-      clearTimeout(el._t); el._t = setTimeout(function () { el.style.display = "none"; }, 3200);
-    }
-    function copyText(txt, label) { navigator.clipboard.writeText(txt).then(function () { toast(label || "Copied"); }); }
-
-    async function api(path, method, body) {
-      var res = await fetch(path, {
-        method: method || "GET",
-        headers: { "Content-Type": "application/json", "X-Admin-Secret": st.secret },
-        body: body ? JSON.stringify(body) : undefined
-      });
-      var data = await res.json().catch(function () { return {}; });
-      return { ok: res.ok, status: res.status, data: data };
-    }
-
-    async function connect(sec) {
-      st.secret = (sec || "").trim();
-      document.getElementById("auth-err").textContent = "";
-      if (!st.secret) { document.getElementById("auth-err").textContent = "ADMIN_SECRET required."; return; }
-      var r = await api("/v1/prod/admin/overview", "GET");
-      if (!r.ok) {
-        document.getElementById("auth-err").textContent = "Unauthorized (" + r.status + ")";
-        return;
-      }
-      sessionStorage.setItem(STORE, st.secret);
-      st.data = r.data;
-      document.getElementById("auth-view").classList.add("hidden");
-      document.getElementById("app-view").classList.remove("hidden");
-      document.getElementById("btn-refresh").classList.remove("hidden");
-      document.getElementById("btn-logout").classList.remove("hidden");
-      render();
-    }
-
-    async function refresh() {
-      var r = await api("/v1/prod/admin/overview", "GET");
-      if (r.ok) { st.data = r.data; render(); }
-    }
-
-    function render() {
-      var d = st.data || {};
-      var tens = d.tenants || [], wls = d.waitlist || [], fbs = d.feedback || [];
-      var fd = d.founding || { claimed: 0, cap: 100 };
-      var paidCnt = 0, openFb = 0;
-      for (var i = 0; i < tens.length; i++) if (tens[i].plan === "pro" || tens[i].plan === "enterprise") paidCnt++;
-      for (var j = 0; j < fbs.length; j++) if (fbs[j].status === "open") openFb++;
-
-      document.getElementById("ad-founding").textContent = fd.claimed + " / " + fd.cap;
-      document.getElementById("ad-paid").textContent = String(paidCnt);
-      document.getElementById("ad-tenants").textContent = String(tens.length);
-      document.getElementById("ad-fb").textContent = String(openFb);
-
-      var fbHtml = fbs.length ? "" : '<div style="color:var(--muted);font-size:13px;">No feedback tickets yet.</div>';
-      for (var k = 0; k < fbs.length; k++) {
-        var f = fbs[k];
-        var next = f.status === "open" ? "resolved" : "open";
-        fbHtml += '<div class="row-card"><div class="row-top"><div><code>' + esc(f.id) + '</code> <strong>' + esc(f.site_host + f.page_path) + '</strong> <span class="badge">' + esc(f.category) + '</span></div>'
-          + '<span class="badge ' + (f.status === "open" ? "badge-warn" : "badge-ok") + '">' + esc(f.status) + '</span></div>'
-          + '<div class="row-meta">Contact: ' + esc(f.contact || "Anonymous") + ' · Lang: ' + esc(f.lang) + '</div>'
-          + '<pre>' + esc(f.message) + '</pre>'
-          + '<div class="row-actions"><button type="button" class="btn btn-secondary btn-sm" data-act="fb-status" data-id="' + esc(f.id) + '" data-next="' + next + '">' + (next === "resolved" ? "Mark Resolved" : "Reopen") + '</button><button type="button" class="btn btn-primary btn-sm" data-act="fb-ai" data-idx="' + k + '">AI Triage & Draft Reply</button></div><pre id="fb-ai-' + k + '" class="hidden"></pre></div>';
-      }
-      document.getElementById("fb-list").innerHTML = fbHtml;
-
-      var tHtml = tens.length ? "" : '<div style="color:var(--muted);font-size:13px;">No tenants yet.</div>';
-      for (var m = 0; m < tens.length; m++) {
-        var t = tens[m];
-        var pOpts = ["founding", "free", "pro", "enterprise"].map(function (pl) {
-          return '<option value="' + pl + '"' + (t.plan === pl ? " selected" : "") + '>' + pl.toUpperCase() + '</option>';
-        }).join("");
-        tHtml += '<div class="row-card"><div class="row-top"><div><strong>' + esc(t.name) + '</strong> <code>' + esc(t.id) + '</code></div>'
-          + '<span class="badge ' + (t.plan === "free" ? "" : "badge-ok") + '">' + esc(t.plan) + '</span></div>'
-          + '<div class="row-meta">' + esc(t.email) + ' · Keys: ' + esc(t.license_count) + ' · Agents: ' + esc(t.agent_count) + ' · Nodes: ' + esc(t.node_count || 0) + '</div>'
-          + '<div class="row-actions">'
-          + '<select data-plan-for="' + esc(t.id) + '" style="padding:4px 8px;font-size:12px;">' + pOpts + '</select>'
-          + '<button type="button" class="btn btn-secondary btn-sm" data-act="save-plan" data-id="' + esc(t.id) + '">Save Plan</button>'
-          + '<button type="button" class="btn btn-amber btn-sm" data-act="rotate-key" data-id="' + esc(t.id) + '">Rotate Key</button>'
-          + '</div></div>';
-      }
-      document.getElementById("ten-list").innerHTML = tHtml;
-
-      var wHtml = wls.length ? "" : '<div style="color:var(--muted);font-size:13px;">No waitlist signups yet.</div>';
-      for (var p = 0; p < wls.length; p++) {
-        var w = wls[p];
-        wHtml += '<div class="row-card"><div class="row-top"><strong>' + esc(w.email) + '</strong><span class="badge">' + esc(w.current_provider || "general") + '</span></div>'
-          + '<div class="row-actions"><button type="button" class="btn btn-green btn-sm" data-act="fill-op" data-email="' + esc(w.email) + '">Fill Provision Form</button></div></div>';
-      }
-      document.getElementById("wl-list").innerHTML = wHtml;
-    }
-
-    document.getElementById("btn-login").onclick = function () { connect(document.getElementById("sec-input").value); };
-    document.getElementById("btn-refresh").onclick = refresh;
-    document.getElementById("btn-logout").onclick = function () {
-      sessionStorage.removeItem(STORE);
-      st = { secret: "", data: null, lastKey: "" };
-      document.getElementById("auth-view").classList.remove("hidden");
-      document.getElementById("app-view").classList.add("hidden");
-      document.getElementById("btn-refresh").classList.add("hidden");
-      document.getElementById("btn-logout").classList.add("hidden");
-    };
-    document.getElementById("btn-hide-op").onclick = function () { document.getElementById("op-reveal").classList.add("hidden"); };
-    document.getElementById("btn-copy-op").onclick = function () { copyText(st.lastKey, "API key copied"); };
-
-    document.getElementById("btn-prov-op").onclick = async function () {
-      var name = document.getElementById("op-name").value.trim();
-      var email = document.getElementById("op-email").value.trim();
-      if (!name || !email) return toast("Name and email required");
-      var r = await api("/v1/machub/admin/operators", "POST", {
-        name: name,
-        email: email,
-        plan: document.getElementById("op-plan").value,
-        cluster_name: document.getElementById("op-cluster").value.trim() || undefined,
-        send_email: true
-      });
-      if (!r.ok) return toast("Error: " + (r.data.error || r.status));
-      st.lastKey = r.data.api_key;
-      document.getElementById("op-reveal-text").textContent = "Tenant: " + r.data.tenant_id + " (" + r.data.plan + ") | API Key: " + r.data.api_key + " | Emailed: " + Boolean(r.data.email_sent);
-      document.getElementById("op-reveal").classList.remove("hidden");
-      document.getElementById("op-name").value = "";
-      document.getElementById("op-email").value = "";
-      toast("Customer provisioned!");
-      refresh();
-    };
-
-    document.addEventListener("click", async function (e) {
-      var btn = e.target && e.target.closest ? e.target.closest("button[data-act]") : null;
-      if (!btn) return;
-      var act = btn.getAttribute("data-act");
-      if (act === "fb-status") {
-        var r = await api("/v1/prod/admin/feedback/" + encodeURIComponent(btn.getAttribute("data-id")) + "/status", "POST", { status: btn.getAttribute("data-next") });
-        if (r.ok) { toast("Ticket updated"); refresh(); }
-      } else if (act === "fb-ai") {
-        var idx = Number(btn.getAttribute("data-idx"));
-        var f = (st.data && st.data.feedback && st.data.feedback[idx]) || null;
-        if (!f) return;
-        var out = document.getElementById("fb-ai-" + idx);
-        out.classList.remove("hidden");
-        out.textContent = "Gemini AI analyzing ticket...";
-        var rAi = await api("/v1/ai/triage", "POST", { site_host: f.site_host, page_path: f.page_path, category: f.category, message: f.message, lang: f.lang });
-        out.textContent = rAi.ok ? rAi.data.analysis : ("AI Error: " + (rAi.data.error || rAi.status));
-      } else if (act === "save-plan") {
-        var tid = btn.getAttribute("data-id");
-        var sel = document.querySelector('select[data-plan-for="' + tid + '"]');
-        var plan = sel ? sel.value : "pro";
-        var r2 = await api("/v1/prod/admin/tenants/" + encodeURIComponent(tid) + "/plan", "POST", { plan: plan });
-        if (r2.ok) { toast("Plan updated to " + plan.toUpperCase()); refresh(); }
-      } else if (act === "rotate-key") {
-        if (!confirm("Rotate API key for this tenant? Old key will stop working immediately.")) return;
-        var r3 = await api("/v1/prod/admin/tenants/" + encodeURIComponent(btn.getAttribute("data-id")) + "/rotate-key", "POST", { send_email: true });
-        if (r3.ok) {
-          st.lastKey = r3.data.api_key;
-          document.getElementById("op-reveal-text").textContent = "Rotated Key for " + r3.data.tenant_id + ": " + r3.data.api_key + " | Emailed: " + Boolean(r3.data.email_sent);
-          document.getElementById("op-reveal").classList.remove("hidden");
-          toast("API key rotated!");
-        }
-      } else if (act === "fill-op") {
-        var em = btn.getAttribute("data-email") || "";
-        document.getElementById("op-email").value = em;
-        document.getElementById("op-name").value = em.split("@")[0] || "Operator";
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      }
-    });
-
-    var saved = sessionStorage.getItem(STORE);
-    if (saved) { document.getElementById("sec-input").value = saved; connect(saved); }
-  </script>
-</body>
-</html>`;
-}
+export { renderAdminConsolePage } from "./admin_page";
