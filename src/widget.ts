@@ -33,6 +33,22 @@ const WIDGET_DATA = {
       zh: { name: "MacHub 机群 (machub)", desc: "多台 Mac mini 租赁编排、控制主机准入与在线沙盒" },
     },
     {
+      key: "reseller",
+      host: "reseller.aiptv.io",
+      path: "/",
+      url: "https://reseller.aiptv.io/",
+      en: { name: "Reseller Licensing (reseller)", desc: "Offline Ed25519 licensing & multi-tier reseller ledgers" },
+      zh: { name: "代理商离线授权 (reseller)", desc: "Ed25519 离线发卡、多级代理配额账本与白标分销" },
+    },
+    {
+      key: "byok",
+      host: "byok.aiptv.io",
+      path: "/",
+      url: "https://byok.aiptv.io/",
+      en: { name: "BYOK AI Gateway (byok)", desc: "Zero-plaintext multi-LLM proxy & micro-USD hard caps" },
+      zh: { name: "BYOK AI 治理网关 (byok)", desc: "零明文多模型代理、微美元硬熔断与五维 Token 审计" },
+    },
+    {
       key: "keys-console",
       host: "keys.aiptv.io",
       path: "/console",
@@ -56,13 +72,29 @@ const WIDGET_DATA = {
       en: { name: "MacHub Operator Console", desc: "Live dashboard for racks, leases & remote VNC ops" },
       zh: { name: "MacHub 运营控制台", desc: "服务商实时机柜管理、租约开通与远程运维后台" },
     },
+    {
+      key: "reseller-portal",
+      host: "reseller.aiptv.io",
+      path: "/portal",
+      url: "https://reseller.aiptv.io/portal",
+      en: { name: "Reseller White-Label Portal", desc: "Batch CSV issuance, quota transfers & seat reset" },
+      zh: { name: "代理商白标发卡门户 (Reseller)", desc: "批量发卡 CSV 导出、配额划拨与自助换机解绑" },
+    },
+    {
+      key: "byok-console",
+      host: "byok.aiptv.io",
+      path: "/console",
+      url: "https://byok.aiptv.io/console",
+      en: { name: "BYOK Governance Console", desc: "Encrypted LLM vaults, kill switch, alerts & billing CSV" },
+      zh: { name: "BYOK 治理控制台 (Gateway)", desc: "密钥保险库、虚拟 Key 急停、阈值告警与分账报表" },
+    },
   ],
   guides: {
     hub: {
       en: {
         title: "Quick Guide — AIPTV.io Hub",
         steps: [
-          "Browse the product cards to pick Licensing (keys), Agent Commerce (agents), or MacHub Fleet (machub).",
+          "Browse the product cards to pick Licensing (keys), Agent Commerce (agents), MacHub Fleet (machub), Reseller Licensing (reseller), or BYOK AI Gateway (byok).",
           "Every product includes a live Cloudflare D1/Edge sandbox — click into any subdomain to test real APIs with zero signup.",
           "Use the top-right language button to sync Chinese/English across all *.aiptv.io subdomains automatically.",
         ],
@@ -70,7 +102,7 @@ const WIDGET_DATA = {
       zh: {
         title: "使用指南 — AIPTV.io 总官网",
         steps: [
-          "按业务需求选择对应模块：软件授权（keys）、智能体商业（agents）或 Mac mini 机群控制面（machub）。",
+          "按业务需求选择对应模块：软件授权（keys）、智能体商业（agents）、MacHub 机群（machub）、代理商离线发卡（reseller）或 BYOK AI 网关（byok）。",
           "每个子站均内置真实 Cloudflare 边缘在线沙盒，无需注册即可直接点击体验完整 API 流程。",
           "右上角或本导航内切换中英文后，将自动跨全部 *.aiptv.io 子域名保持同步。",
         ],
@@ -310,6 +342,35 @@ const WIDGET_JS = `
     return d.innerHTML;
   }
 
+  
+  var __IS_MACHUB_PLATFORM = (location.hostname || "").toLowerCase() === "platform.machub.co";
+  if (__IS_MACHUB_PLATFORM) {
+    try {
+      if (typeof SITES !== "undefined" && Array.isArray(SITES)) {
+        var __mhOnly = SITES
+          .filter(function (s) { return s && (s.host === "machub.aiptv.io" || s.host === "platform.machub.co"); })
+          .map(function (s) {
+            var copy = Object.assign({}, s);
+            copy.host = "platform.machub.co";
+            copy.url = String(copy.url || "").replace("machub.aiptv.io", "platform.machub.co");
+            return copy;
+          });
+        var __mainItem = __mhOnly[0] ? Object.assign({}, __mhOnly[0]) : {};
+        if ("id" in __mainItem) __mainItem.id = "machub-main";
+        if ("key" in __mainItem) __mainItem.key = "machub-main";
+        __mainItem.host = "machub.co";
+        __mainItem.path = "/";
+        __mainItem.url = "https://machub.co/";
+        __mainItem.en = { name: "MacHub Main Site", desc: "Dedicated Mac mini hosting & rental home" };
+        __mainItem.zh = { name: "MacHub 主网", desc: "Mac mini 独立物理机托管与租赁官网" };
+        __mhOnly.unshift(__mainItem);
+        SITES.length = 0;
+        for (var __i = 0; __i < __mhOnly.length; __i++) SITES.push(__mhOnly[__i]);
+      }
+      
+    } catch (e) {}
+  }
+
   function getLang() {
     if (typeof window.__AIPTV_GET_LANG__ === "function") return window.__AIPTV_GET_LANG__();
     return (document.documentElement.lang || "").toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -318,8 +379,8 @@ const WIDGET_JS = `
   function detectPageKey() {
     var h = (location.hostname || "").toLowerCase();
     var p = (location.pathname || "/").toLowerCase();
-    if (h.indexOf("machub.") === 0 && p.indexOf("/console") === 0) return "console";
-    if (h.indexOf("machub.") === 0) return "machub";
+    if ((h.indexOf("machub.") === 0 || h === "platform.machub.co") && p.indexOf("/console") === 0) return "console";
+    if ((h.indexOf("machub.") === 0 || h === "platform.machub.co")) return "machub";
     if (h.indexOf("keys.") === 0 && p.indexOf("/console") === 0) return "keys-console";
     if (h.indexOf("agents.") === 0 && p.indexOf("/console") === 0) return "agents-console";
     if (h.indexOf("keys.") === 0) return "keys";
