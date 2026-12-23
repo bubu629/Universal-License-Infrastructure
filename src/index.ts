@@ -158,11 +158,15 @@ app.route("/v1/machub", machubRoutes);
 app.route("/v1/feedback", feedbackRoutes);
 app.route("/v1/ai", geminiRoutes);
 app.get("/console", (c) => {
-  const host = (c.req.header("host") || "").toLowerCase();
-  if (host.startsWith("keys.")) return c.html(renderKeysConsolePage());
-  if (host.startsWith("agents.")) return c.html(renderAgentsConsolePage());
-  if (isMacHubHost(host)) return c.html(renderMacHubConsolePage());
-  return c.html(renderKeysConsolePage());
+  const rawHost = (c.req.header("host") || "").toLowerCase();
+  const cleanHost = rawHost.split(":")[0];
+  const { lang, explicit } = resolveLang(c.req.raw);
+  c.header("Vary", "Cookie, Accept-Language");
+  c.header("Cache-Control", "private, no-cache");
+  if (explicit) c.header("Set-Cookie", buildLangCookie(lang, c.req.raw));
+  if (isMacHubHost(rawHost)) return c.html(renderMacHubConsolePage(lang, cleanHost === "platform.machub.co"));
+  if (rawHost.startsWith("agents.")) return c.html(renderAgentsConsolePage(lang));
+  return c.html(renderKeysConsolePage(lang));
 });
 app.get("/admin", (c) => {
   const { lang, explicit } = resolveLang(c.req.raw);
