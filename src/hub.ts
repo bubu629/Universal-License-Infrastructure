@@ -320,6 +320,8 @@ export function renderHubPage(lang: Lang = "en"): string {
       <div>${t.footer.copy}</div>
       <div class="foot-links">
         <a href="${KEYS_URL}">keys.aiptv.io</a>
+        <a href="https://reseller.aiptv.io">reseller.aiptv.io</a>
+        <a href="https://byok.aiptv.io">byok.aiptv.io</a>
         <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
         <a href="mailto:licenses@aiptv.io">licenses@aiptv.io</a>
       </div>

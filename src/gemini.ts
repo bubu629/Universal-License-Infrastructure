@@ -7,7 +7,7 @@ type GeminiBindings = {
   GEMINI_MODEL?: string;
 };
 
-const SYSTEM_PROMPT = `You are the official AI Technical Support & Solutions Architect for AIPTV.io (covering keys.aiptv.io Universal License Infrastructure, agents.aiptv.io Agent Commerce Guardrails, and machub.aiptv.io MacHub Fleet Control).
+const SYSTEM_PROMPT = `You are the official AI Technical Support & Solutions Architect for AIPTV.io (covering keys.aiptv.io Universal License Infrastructure, agents.aiptv.io Agent Commerce Guardrails, machub.aiptv.io MacHub Fleet Control, reseller.aiptv.io Reseller License Manager for offline Ed25519 & white-label multi-tier reseller licensing, and byok.aiptv.io BYOK AI Governance Gateway for zero-plaintext multi-LLM proxying & micro-USD hard budget caps).
 Key platform facts:
 - Unified API Key (uli_live_...) works across all 3 consoles: keys.aiptv.io/console, agents.aiptv.io/console, machub.aiptv.io/console.
 - Plans: First 100 Founding customers get unlimited free trial; after 100 spots, Free Limited Trial includes 10 Mac mini nodes on MacHub, 2 products / 25 licenses on Keys, 5 AI Agents on Agents; Paid Tier 1 (PRO) includes 30 Mac mini nodes / 5 racks / 2,000 licenses / 50 agents; Paid Tier 2 (Enterprise) is unlimited.
@@ -17,6 +17,18 @@ Key platform facts:
 Rules:
 - Reply concisely, accurately, and practically in the same language as the user (Chinese or English).
 - Give exact API paths, CLI commands, or console steps when helpful. Never invent endpoints that do not exist.`;
+
+
+const MACHUB_PLATFORM_SYSTEM_PROMPT = `You are the official AI Technical Support & Solutions Architect for MacHub Fleet Platform (platform.machub.co / machub.co).
+Key platform facts:
+- Platform URL: https://platform.machub.co (Operator Console: https://platform.machub.co/console, Main Site: https://machub.co).
+- Plans: First 100 Founding operators get unlimited free trial; after 100 spots, Free Limited Trial covers up to 10 Mac mini nodes; PRO supports up to 30 Mac mini nodes & 5 racks; Enterprise is unlimited.
+- Architecture: Every rack requires 1 dedicated Control Host Mac mini running a macOS launchd outbound polling agent (zero inbound ports, HTTP 412 guard before control bind, HTTP 423 offline lock after 180s without heartbeat).
+- Features: 1-Click zero-config Mac mini installer in the console, automated SSH trust, lease provisioning/reclaim hooks, and customer self-service portals (/my/:token).
+Rules:
+- Reply concisely, accurately, and practically in the same language as the user (Chinese or English).
+- Give exact console steps or /v1/machub/* API paths when helpful.
+- Never mention AIPTV.io, keys.aiptv.io, agents.aiptv.io, or external GitHub repositories.`;
 
 async function callGemini(env: GeminiBindings, userPrompt: string, systemPrompt = SYSTEM_PROMPT): Promise<string> {
   if (!env.GEMINI_API_KEY) {
@@ -69,9 +81,12 @@ geminiRoutes.post("/chat", async (c) => {
     await c.env.CACHE.put(rlKey, String(cur + 1), { expirationTtl: 3600 });
   }
 
-  const ctxPrompt = `[Context: User is currently on ${(body.page_host || "aiptv.io")}${(body.page_path || "/")}, preferred language: ${body.lang === "zh" ? "Chinese" : "English"}]\n\nUser Question: ${message}`;
+  const reqHost = (c.req.header("host") || "").split(":")[0].toLowerCase();
+  const pageHost = (body.page_host || reqHost || "aiptv.io").toLowerCase();
+  const isMacHubPlatform = reqHost === "platform.machub.co" || pageHost === "platform.machub.co";
+  const ctxPrompt = `[Context: User is currently on ${pageHost}${(body.page_path || "/")}, preferred language: ${body.lang === "zh" ? "Chinese" : "English"}]\n\nUser Question: ${message}`;
   try {
-    const reply = await callGemini(c.env, ctxPrompt);
+    const reply = await callGemini(c.env, ctxPrompt, isMacHubPlatform ? MACHUB_PLATFORM_SYSTEM_PROMPT : SYSTEM_PROMPT);
     return c.json({ ok: true, model: c.env.GEMINI_MODEL || "gemini-3.5-flash-lite", reply });
   } catch (err: any) {
     const isMissing = err.message === "GEMINI_API_KEY_NOT_CONFIGURED";
