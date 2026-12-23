@@ -195,6 +195,21 @@ app.get("/privacy", (c) =>
   )
 );
 
+app.get("/v1/platform/pass/verify", requireTenantAuth, (c: any) => {
+  const tenant = c.get("tenant") as { id: string; name: string; email: string; plan: string };
+  const plan = String(tenant?.plan || "free").toLowerCase();
+  const isPaid = plan === "founding" || plan === "pro" || plan === "enterprise";
+  return c.json({
+    ok: true,
+    tenant_id: tenant.id,
+    name: tenant.name,
+    email: tenant.email,
+    plan,
+    is_paid: isPaid,
+    products: ["keys", "agents", "machub", "byok", "reseller"],
+  });
+});
+
 app.get("/guide", (c) => {
   const rawHost = (c.req.header("host") || "").toLowerCase();
   const cleanHost = rawHost.split(":")[0];
