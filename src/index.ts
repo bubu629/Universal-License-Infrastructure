@@ -1,3 +1,6 @@
+import { renderLegalPage } from "./legal";
+import { telegramRoutes } from "./telegram_bot";
+import { renderGuidePage } from "./guide_page";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { handleStripeWebhook } from "./webhooks";
@@ -30,7 +33,7 @@ type Variables = {
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 function whiteLabelPlatformHtml(html: string): string {
-  const hideCrossLinks = '<style>a[href*="keys.aiptv.io"],a[href*="agents.aiptv.io"],a[href*="github.com"]{display:none!important;}</style>';
+  const hideCrossLinks = '<style>a[href*="keys.aiptv.io"],a[href*="agents.aiptv.io"],a[href*="reseller.aiptv.io"],a[href*="byok.aiptv.io"],a[href*="github.com"]{display:none!important;}</style>';
   let out = html
     .replaceAll("AIPTV.io", "machub.co")
     .replace(/href=(["'])https:\/\/aiptv\.io\/?\1/g, "href=$1https://machub.co$1")
@@ -168,6 +171,40 @@ app.get("/console", (c) => {
   if (rawHost.startsWith("agents.")) return c.html(renderAgentsConsolePage(lang));
   return c.html(renderKeysConsolePage(lang));
 });
+app.route("/v1/telegram", telegramRoutes);
+
+app.get("/terms", (c) =>
+  c.html(
+    renderLegalPage("terms", {
+      host: c.req.header("host") || "",
+      url: c.req.url,
+      cookie: c.req.header("cookie") || "",
+      acceptLang: c.req.header("accept-language") || "",
+    })
+  )
+);
+
+app.get("/privacy", (c) =>
+  c.html(
+    renderLegalPage("privacy", {
+      host: c.req.header("host") || "",
+      url: c.req.url,
+      cookie: c.req.header("cookie") || "",
+      acceptLang: c.req.header("accept-language") || "",
+    })
+  )
+);
+
+app.get("/guide", (c) => {
+  const rawHost = (c.req.header("host") || "").toLowerCase();
+  const cleanHost = rawHost.split(":")[0];
+  const { lang, explicit } = resolveLang(c.req.raw);
+  c.header("Vary", "Cookie, Accept-Language");
+  c.header("Cache-Control", "private, no-cache");
+  if (explicit) c.header("Set-Cookie", buildLangCookie(lang, c.req.raw));
+  return c.html(renderGuidePage(lang, cleanHost === "platform.machub.co", cleanHost));
+});
+
 app.get("/admin", (c) => {
   const { lang, explicit } = resolveLang(c.req.raw);
   c.header("Vary", "Cookie, Accept-Language");

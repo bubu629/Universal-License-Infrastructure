@@ -1160,10 +1160,21 @@ export function renderMacHubPage(): string {
     </section>
   </main>
 
-  <footer>
-    <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:14px;">
-      <span>© 2026 AIPTV.io · MacHub Fleet Control</span>
-      <span><a href="${HUB_URL}">aiptv.io</a> · <a href="${KEYS_URL}">keys.aiptv.io</a> · <a href="${AGENTS_URL}">agents.aiptv.io</a> · <a href="${GITHUB_URL}" target="_blank" rel="noopener">GitHub</a></span>
+  <footer style="padding-bottom:92px;">
+    <div class="container foot-inner" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">
+      <div>© 2026 AIPTV.io · MacHub Fleet Control</div>
+      <div class="foot-links" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+        <a href="https://aiptv.io">aiptv.io</a>
+        <a href="https://keys.aiptv.io">keys.aiptv.io</a>
+        <a href="https://agents.aiptv.io">agents.aiptv.io</a>
+        <a href="https://machub.aiptv.io">machub.aiptv.io</a>
+        <a href="https://reseller.aiptv.io">reseller.aiptv.io</a>
+        <a href="https://byok.aiptv.io">byok.aiptv.io</a>
+        <a href="/terms">Terms / 用户协议</a>
+        <a href="/privacy">Privacy / 隐私说明</a>
+        <a href="https://github.com/bubu629/Universal-License-Infrastructure" target="_blank" rel="noopener">GitHub</a>
+        <a href="mailto:licenses@aiptv.io">licenses@aiptv.io</a>
+      </div>
     </div>
   </footer>
 
