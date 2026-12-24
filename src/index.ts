@@ -160,7 +160,7 @@ app.get("/", (c) => {
 app.route("/v1/agents", agentRoutes);
 app.route("/v1/machub/bootstrap", machubBootstrapRoutes);
 app.route("/v1/machub/portal", machubPortalApiRoutes);
-app.get("/my/:token", (c) => c.html(renderCustomerPortalPage(c.req.param("token"))));
+app.get("/my/:token", (c) => c.redirect("/portal/" + encodeURIComponent(c.req.param("token")), 302));
 app.route("/v1/machub", machubRoutes);
 app.route("/v1/machub/guard", machubGuardRoutes);
 app.route("/v1/machub/tg", machubTgRoutes);
