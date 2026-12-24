@@ -10,6 +10,8 @@ import {
   reclaimGuardedIphone,
   sha256Hex,
 } from "./machub_guard";
+import { syncPolicyWhitelist, revokeTenantSession, type CfZtEnv } from "./cf_zerotrust";
+import { startRental, reclaimNode } from "./machub_lifecycle";
 
 type TgUser = {
   id: string;
@@ -190,21 +192,165 @@ machubTgRoutes.post("/admin/action", requireTgAuth, async (c) => {
   const action = String(b.action || "");
 
   if (action === "create_lease") {
+    const ztNode = await c.env.DB.prepare(
+      `SELECT id, cluster_id, status, cf_policy_id, vnc_url, tailscale_ip
+       FROM machub_nodes WHERE id = ? AND tenant_id = ? AND role = 'worker'`
+    ).bind(String(b.node_id || ""), link.tenant_id).first<any>();
+
+    if (ztNode && ztNode.cf_policy_id) {
+      const durationDays = Number(b.duration_days ?? MIN_LEASE_DAYS);
+      if (!Number.isFinite(durationDays) || durationDays < MIN_LEASE_DAYS) {
+        return c.json({ ok: false, error: "MIN_LEASE_90_DAYS_REQUIRED" }, 400);
+      }
+      const email = String(b.customer_email || "").trim().toLowerCase();
+      if (!email || !email.includes("@")) {
+        return c.json({ ok: false, error: "INVALID_CUSTOMER_EMAIL" }, 400);
+      }
+      if (ztNode.status === "resetting") {
+        return c.json({ ok: false, error: "NODE_RESETTING", message: "Worker is resetting, retry in a moment." }, 409);
+      }
+      const clusterId = String(b.cluster_id || ztNode.cluster_id);
+      const now = Math.floor(Date.now() / 1000);
+      const ctrl = await c.env.DB.prepare(
+        `SELECT id, last_heartbeat_at FROM machub_nodes
+         WHERE cluster_id = ? AND tenant_id = ? AND role = 'control'
+         ORDER BY last_heartbeat_at DESC LIMIT 1`
+      ).bind(clusterId, link.tenant_id).first<any>();
+      if (!ctrl || !ctrl.last_heartbeat_at || now - Number(ctrl.last_heartbeat_at) > 180) {
+        return c.json({ ok: false, error: "CONTROL_HOST_OFFLINE", message: "Your Control Mac mini must be online." }, 409);
+      }
+      const activeLease = await c.env.DB.prepare(
+        `SELECT id FROM machub_leases WHERE node_id = ? AND status IN ('provisioning','active','frozen','reclaiming') LIMIT 1`
+      ).bind(ztNode.id).first<any>();
+      if (activeLease || ztNode.status === "rented") {
+        return c.json({ ok: false, error: "NODE_ALREADY_LEASED", lease_id: activeLease?.id || null }, 409);
+      }
+      const sec = await c.env.DB.prepare(`SELECT alert_level, security_note FROM machub_node_security WHERE node_id = ?`)
+        .bind(ztNode.id).first<any>();
+      if (sec && sec.alert_level === "critical" && !b.force) {
+        return c.json({ ok: false, error: "NODE_SECURITY_LOCK_ALERT", message: sec.security_note || "Security lock alert." }, 409);
+      }
+      try {
+        const zt = await startRental(c.env as unknown as CfZtEnv, c.env.DB, ztNode.id, email, Math.round(durationDays * 24));
+        const leaseId = `lse_${randHex(8)}`;
+        const expiresAtSec = Math.floor(zt.expiresAt / 1000);
+        const planTier = String(b.plan_tier || (durationDays >= 360 ? "annual" : durationDays >= 180 ? "semiannual" : "quarterly"));
+        const endpoint = ztNode.vnc_url || ztNode.tailscale_ip || null;
+
+        await c.env.DB.batch([
+          c.env.DB.prepare(
+            `INSERT INTO machub_leases (id, cluster_id, node_id, customer_email, plan_tier, remote_endpoint, status, expires_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+          ).bind(leaseId, clusterId, ztNode.id, email, planTier, endpoint, expiresAtSec, now, now),
+          c.env.DB.prepare(
+            `INSERT INTO machub_lease_portals (lease_id, portal_token, tenant_id, cluster_id, node_id, customer_email, mac_username, mac_password, remote_endpoint, provision_note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', '', ?, 'Zero Trust Access active (Cloudflare One-time PIN).', ?, ?)`
+          ).bind(leaseId, zt.portalToken, link.tenant_id, clusterId, ztNode.id, email, endpoint, now, now),
+        ]);
+
+        return c.json({
+          ok: true,
+          mode: "zero_trust",
+          lease_id: leaseId,
+          portal_token: zt.portalToken,
+          portal_url: zt.portalUrl,
+          expires_at: expiresAtSec,
+          duration_days: durationDays,
+        });
+      } catch (err: any) {
+        return c.json({ ok: false, error: "ZT_RENT_FAILED", message: err?.message || String(err) }, 502);
+      }
+    }
+
     const res = await createGuardedMacLease(c.env.DB, link.tenant_id, b);
     return c.json(res, (res.status || 200) as any);
   }
   if (action === "freeze_lease") {
-    const res = await dispatchLeaseLifecycle(c.env.DB, link.tenant_id, String(b.lease_id || ""), "freeze");
+    const leaseId = String(b.lease_id || "");
+    const ztLease = await c.env.DB.prepare(
+      `SELECT l.id, l.node_id, l.customer_email, n.cf_policy_id
+       FROM machub_leases l
+       INNER JOIN machub_clusters cl ON cl.id = l.cluster_id
+       INNER JOIN machub_nodes n ON n.id = l.node_id
+       WHERE l.id = ? AND cl.tenant_id = ?`
+    ).bind(leaseId, link.tenant_id).first<any>();
+    if (ztLease && ztLease.cf_policy_id) {
+      try {
+        const zt = await syncPolicyWhitelist(c.env as unknown as CfZtEnv, ztLease.cf_policy_id, null);
+        if (!zt.ok) throw new Error(zt.error || "CF Access revoke failed");
+        if (ztLease.customer_email) await revokeTenantSession(c.env as unknown as CfZtEnv, ztLease.customer_email);
+        const now = Math.floor(Date.now() / 1000);
+        await c.env.DB.batch([
+          c.env.DB.prepare(`UPDATE machub_leases SET status = 'frozen', updated_at = ? WHERE id = ?`).bind(now, ztLease.id),
+          c.env.DB.prepare(`UPDATE machub_lease_portals SET provision_note = 'Zero Trust paused (48h grace). VM data preserved.', updated_at = ? WHERE lease_id = ?`).bind(now, ztLease.id),
+          c.env.DB.prepare(`UPDATE machub_nodes SET status = 'frozen' WHERE id = ?`).bind(ztLease.node_id),
+        ]);
+        return c.json({ ok: true, mode: "zero_trust", lease_id: ztLease.id, status: "frozen" });
+      } catch (err: any) {
+        return c.json({ ok: false, error: "ZT_FREEZE_FAILED", message: err?.message || String(err) }, 502);
+      }
+    }
+    const res = await dispatchLeaseLifecycle(c.env.DB, link.tenant_id, leaseId, "freeze");
     return c.json(res, (res.status || 200) as any);
   }
   if (action === "unfreeze_lease") {
-    const res = await dispatchLeaseLifecycle(c.env.DB, link.tenant_id, String(b.lease_id || ""), "unfreeze", {
-      extend_days: b.extend_days ? Number(b.extend_days) : 0,
+    const leaseId = String(b.lease_id || "");
+    const extendDays = b.extend_days ? Number(b.extend_days) : 0;
+    const ztLease = await c.env.DB.prepare(
+      `SELECT l.id, l.node_id, l.customer_email, l.expires_at, n.cf_policy_id
+       FROM machub_leases l
+       INNER JOIN machub_clusters cl ON cl.id = l.cluster_id
+       INNER JOIN machub_nodes n ON n.id = l.node_id
+       WHERE l.id = ? AND cl.tenant_id = ?`
+    ).bind(leaseId, link.tenant_id).first<any>();
+    if (ztLease && ztLease.cf_policy_id) {
+      if (extendDays > 0 && extendDays < MIN_LEASE_DAYS) {
+        return c.json({ ok: false, error: "MIN_RENEWAL_90_DAYS_REQUIRED" }, 400);
+      }
+      try {
+        const now = Math.floor(Date.now() / 1000);
+        const newExpiresAt = extendDays > 0
+          ? Math.max(now, Number(ztLease.expires_at || now)) + Math.floor(extendDays * 86400)
+          : Number(ztLease.expires_at || now);
+        const zt = await syncPolicyWhitelist(c.env as unknown as CfZtEnv, ztLease.cf_policy_id, ztLease.customer_email);
+        if (!zt.ok) throw new Error(zt.error || "CF Access restore failed");
+        await c.env.DB.batch([
+          c.env.DB.prepare(`UPDATE machub_leases SET status = 'active', expires_at = ?, updated_at = ? WHERE id = ?`).bind(newExpiresAt, now, ztLease.id),
+          c.env.DB.prepare(`UPDATE machub_lease_portals SET provision_note = 'Zero Trust Access restored.', updated_at = ? WHERE lease_id = ?`).bind(now, ztLease.id),
+          c.env.DB.prepare(`UPDATE machub_nodes SET status = 'rented', lease_expires_at = ? WHERE id = ?`).bind(newExpiresAt * 1000, ztLease.node_id),
+        ]);
+        return c.json({ ok: true, mode: "zero_trust", lease_id: ztLease.id, status: "active", expires_at: newExpiresAt });
+      } catch (err: any) {
+        return c.json({ ok: false, error: "ZT_UNFREEZE_FAILED", message: err?.message || String(err) }, 502);
+      }
+    }
+    const res = await dispatchLeaseLifecycle(c.env.DB, link.tenant_id, leaseId, "unfreeze", {
+      extend_days: extendDays,
     });
     return c.json(res, (res.status || 200) as any);
   }
   if (action === "reclaim_lease") {
-    const res = await dispatchLeaseLifecycle(c.env.DB, link.tenant_id, String(b.lease_id || ""), "reclaim", {
+    const leaseId = String(b.lease_id || "");
+    const ztLease = await c.env.DB.prepare(
+      `SELECT l.id, l.node_id, n.cf_policy_id
+       FROM machub_leases l
+       INNER JOIN machub_clusters cl ON cl.id = l.cluster_id
+       INNER JOIN machub_nodes n ON n.id = l.node_id
+       WHERE l.id = ? AND cl.tenant_id = ?`
+    ).bind(leaseId, link.tenant_id).first<any>();
+    if (ztLease && ztLease.cf_policy_id) {
+      try {
+        const res = await reclaimNode(c.env as unknown as CfZtEnv, c.env.DB, ztLease.node_id);
+        const now = Math.floor(Date.now() / 1000);
+        await c.env.DB.prepare(
+          `UPDATE machub_lease_portals SET provision_note = 'Zero Trust revoked & Worker reset task queued.', updated_at = ? WHERE lease_id = ?`
+        ).bind(now, ztLease.id).run();
+        return c.json({ ok: true, mode: "zero_trust", lease_id: ztLease.id, ...res });
+      } catch (err: any) {
+        return c.json({ ok: false, error: "ZT_RECLAIM_FAILED", message: err?.message || String(err) }, 502);
+      }
+    }
+    const res = await dispatchLeaseLifecycle(c.env.DB, link.tenant_id, leaseId, "reclaim", {
       reboot: b.reboot === true,
     });
     return c.json(res, (res.status || 200) as any);

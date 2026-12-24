@@ -109,6 +109,13 @@ export async function reclaimNode(env: CfZtEnv, db: D1Database, nodeId: string) 
       .bind(nodeId),
     db
       .prepare(
+        `UPDATE machub_leases
+         SET status = 'reclaimed', updated_at = ?
+         WHERE node_id = ? AND status IN ('provisioning','active','frozen','reclaiming')`
+      )
+      .bind(Math.floor(Date.now() / 1000), nodeId),
+    db
+      .prepare(
         `INSERT INTO machub_agent_tasks (id, node_id, action, status, payload, created_at)
          VALUES (?, ?, ?, 'pending', ?, ?)`
       )
