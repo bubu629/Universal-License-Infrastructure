@@ -554,7 +554,13 @@ machubRoutes.post("/commands/:id/ack", async (c) => {
   const resObj = (body.result && typeof body.result === "object") ? body.result : {};
   const leaseIdFromCmd = payload.lease_id || resObj.lease_id || null;
 
-  if (finalStatus === "completed" && leaseIdFromCmd) {
+  if (finalStatus === "completed" && cmd.action === "reclaim_iphone" && payload.udid) {
+    await c.env.DB.prepare(
+      `UPDATE machub_iphones SET status = 'ready', current_lease_id = NULL, customer_email = NULL, portal_token = NULL, expires_at = NULL, updated_at = ? WHERE udid = ?`
+    ).bind(now, String(payload.udid)).run();
+  }
+
+    if (finalStatus === "completed" && leaseIdFromCmd) {
     if (cmd.action === "provision_lease") {
       const endpoint = body.remote_endpoint || resObj.remote_endpoint || null;
       await c.env.DB.batch([
@@ -592,6 +598,16 @@ machubRoutes.post("/commands/:id/ack", async (c) => {
            SET mac_password = NULL, ssh_cmd = NULL, provision_note = 'Lease reclaimed and user account purged.', updated_at = ?
            WHERE lease_id = ?`
         ).bind(now, leaseIdFromCmd),
+      ]);
+    } else if (cmd.action === "freeze_lease") {
+      await c.env.DB.batch([
+        c.env.DB.prepare(`UPDATE machub_leases SET status = 'frozen', updated_at = ? WHERE id = ?`).bind(now, leaseIdFromCmd),
+        c.env.DB.prepare(`UPDATE machub_lease_portals SET provision_note = 'Frozen (remote login locked, data preserved for 48h grace period).', updated_at = ? WHERE lease_id = ?`).bind(now, leaseIdFromCmd),
+      ]);
+    } else if (cmd.action === "unfreeze_lease") {
+      await c.env.DB.batch([
+        c.env.DB.prepare(`UPDATE machub_leases SET status = 'active', updated_at = ? WHERE id = ?`).bind(now, leaseIdFromCmd),
+        c.env.DB.prepare(`UPDATE machub_lease_portals SET provision_note = 'Unfrozen and remote access restored.', updated_at = ? WHERE lease_id = ?`).bind(now, leaseIdFromCmd),
       ]);
     }
   } else if (finalStatus === "failed" && cmd.action === "provision_lease" && leaseIdFromCmd) {
