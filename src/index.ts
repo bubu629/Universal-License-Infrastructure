@@ -1,3 +1,5 @@
+import { machubZtRoutes } from "./machub_zt_routes";
+import { renderPortalHtml, sweepExpiredRentals, MacHubNodeRow } from "./machub_lifecycle";
 import { renderLegalPage } from "./legal";
 import { telegramRoutes } from "./telegram_bot";
 import { renderGuidePage } from "./guide_page";
@@ -161,12 +163,22 @@ app.route("/v1/agents", agentRoutes);
 app.route("/v1/machub/bootstrap", machubBootstrapRoutes);
 app.route("/v1/machub/portal", machubPortalApiRoutes);
 app.get("/my/:token", (c) => c.redirect("/portal/" + encodeURIComponent(c.req.param("token")), 302));
+app.route("/v1/machub/zt", machubZtRoutes);
 app.route("/v1/machub", machubRoutes);
 app.route("/v1/machub/guard", machubGuardRoutes);
 app.route("/v1/machub/tg", machubTgRoutes);
 app.get("/machub/tg", (c) => c.html(renderMacHubTgMiniApp()));
 app.get("/portal", (c) => c.html(renderCustomerPortalPage()));
-app.get("/portal/:token", (c) => c.html(renderCustomerPortalPage()));
+app.get("/portal/:token", async (c) => {
+  const token = c.req.param("token");
+  const ztNode = await c.env.DB.prepare(
+    "SELECT id, hostname, status, cf_policy_id, vnc_url, ssh_url, reset_mode, tenant_email, portal_token, lease_expires_at FROM machub_nodes WHERE portal_token = ? AND status = 'rented'"
+  ).bind(token).first<MacHubNodeRow>();
+  if (ztNode && (!ztNode.lease_expires_at || ztNode.lease_expires_at > Date.now())) {
+    return c.html(renderPortalHtml(ztNode));
+  }
+  return c.html(renderCustomerPortalPage());
+});
 app.route("/v1/feedback", feedbackRoutes);
 app.route("/v1/ai", geminiRoutes);
 app.get("/console", (c) => {
@@ -543,4 +555,20 @@ app.post("/v1/licenses/deactivate", async (c) => {
   return c.json({ ok: true, deactivated: Boolean(res.meta.changes) });
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(
+    _event: unknown,
+    env: { DB: D1Database; CF_ZT_TOKEN?: string; CF_ACCOUNT_ID?: string },
+    ctx: { waitUntil(promise: Promise<unknown>): void }
+  ) {
+    if (env.CF_ZT_TOKEN && env.CF_ACCOUNT_ID) {
+      ctx.waitUntil(
+        sweepExpiredRentals(
+          { CF_ZT_TOKEN: env.CF_ZT_TOKEN, CF_ACCOUNT_ID: env.CF_ACCOUNT_ID },
+          env.DB
+        )
+      );
+    }
+  },
+};

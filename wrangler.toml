@@ -23,3 +23,6 @@ id = "68eb6fca55ce43289ca46acc6e20f0b9"
 [[r2_buckets]]
 binding = "ASSETS"
 bucket_name = "uli-assets"
+
+[triggers]
+crons = ["*/5 * * * *"]
