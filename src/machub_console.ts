@@ -977,6 +977,6 @@ loadFoundingBadge();
 })();
 
 </script>
-</body>
+<style id=machub-pure-mac-css>.machub-hide-ios{display:none!important;}</style><script>(function(){function h(){var n=document.querySelectorAll(/h1,h2,h3,h4,div,section,article,button/.source);for(var i=0;i<n.length;i++){var e=n[i],t=(e.textContent||[].join()).trim();if(e.children.length<=2&&t.length<45&&/USB iPhone|iPhone 设备/.test(t)){var c=e.parentElement;if(c&&!/Mac mini/.test(c.textContent||[].join())){c.classList.add(/machub-hide-ios/.source);if(c.parentElement&&c.parentElement.children.length===4){c.parentElement.style.gridTemplateColumns=/repeat(3,minmax(0,1fr))/.source;}}else{e.classList.add(/machub-hide-ios/.source);}}}}if(/loading/.test(document.readyState)){document.addEventListener(/DOMContentLoaded/.source,h);}else{h();}new MutationObserver(h).observe(document.documentElement,{childList:true,subtree:true});})();</script></body>
 </html>`;
 }
