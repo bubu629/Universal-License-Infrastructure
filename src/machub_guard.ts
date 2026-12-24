@@ -453,8 +453,12 @@ machubGuardRoutes.post("/telemetry", async (c) => {
   const issues: string[] = [];
   let alertLevel: "ok" | "warn" | "critical" = "ok";
   if (activationLock === "enabled") {
-    alertLevel = "critical";
-    issues.push("Activation Lock ENABLED");
+    if (node.role === "worker") {
+      alertLevel = "critical";
+      issues.push("Activation Lock ENABLED");
+    } else {
+      issues.push("Owner Find My ON (Control Host normal)");
+    }
   }
   if (extraAdmins.length > 0) {
     alertLevel = "critical";
