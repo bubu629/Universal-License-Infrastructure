@@ -437,7 +437,7 @@ machubGuardRoutes.post("/telemetry", async (c) => {
   if (!auth.startsWith("Bearer ")) return c.json({ ok: false, error: "MISSING_AGENT_TOKEN" }, 401);
   const tokenHash = await sha256Hex(auth.slice(7).trim());
   const node = await c.env.DB.prepare(
-    `SELECT id, cluster_id, tenant_id, role, hostname FROM machub_nodes WHERE agent_token_hash = ?`
+    `SELECT id, cluster_id, tenant_id, role, hostname, cf_policy_id, reset_mode FROM machub_nodes WHERE agent_token_hash = ?`
   ).bind(tokenHash).first<any>();
   if (!node) return c.json({ ok: false, error: "INVALID_AGENT_TOKEN" }, 401);
 
@@ -464,14 +464,22 @@ machubGuardRoutes.post("/telemetry", async (c) => {
     alertLevel = "critical";
     issues.push(`Unexpected admin(s): ${extraAdmins.join(",")}`);
   }
+  const isControl = node.role === "control";
+  const isZtTart = Boolean(node.cf_policy_id) && String(node.reset_mode || "") === "tart_vm";
   if (alertLevel !== "critical") {
-    if (!mdmEnrolled) {
-      alertLevel = "warn";
-      issues.push("MDM not enrolled (recommend ABM+MDM)");
-    }
-    if (filevault === "on") {
-      alertLevel = "warn";
-      issues.push("FileVault ON");
+    if (isControl) {
+      if (!issues.length) issues.push("Control Host healthy");
+    } else {
+      if (!mdmEnrolled && !isZtTart) {
+        alertLevel = "warn";
+        issues.push("MDM not enrolled (recommend ABM+MDM)");
+      } else if (isZtTart && !mdmEnrolled) {
+        issues.push("Zero Trust + Tart VM isolated");
+      }
+      if (filevault === "on") {
+        alertLevel = "warn";
+        issues.push("FileVault ON");
+      }
     }
   }
   const securityNote = issues.length ? issues.join(" | ") : "All anti-lock checks passed";
