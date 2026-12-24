@@ -642,3 +642,123 @@ machubGuardRoutes.post("/sweep-expired", requireGuardTenant, async (c) => {
   }
   return c.json({ ok: true, frozen_count: frozenIds.length, frozen_ids: frozenIds });
 });
+
+
+// 5. 电脑浏览器租客交付页公开接口（凭高熵 portal_token 鉴权，兼容 Mac mini 与 iPhone）
+machubGuardRoutes.get("/public-portal/:token", async (c) => {
+  const token = String(c.req.param("token") || "").trim();
+  if (!token || token.length < 8) return c.json({ ok: false, error: "PORTAL_NOT_FOUND" }, 404);
+  const now = Math.floor(Date.now() / 1000);
+
+  const mac = await c.env.DB.prepare(
+    `SELECT p.lease_id, p.portal_token, p.customer_email, p.mac_username, p.mac_password,
+            p.remote_endpoint, p.ssh_cmd, p.vnc_url, p.provision_note, p.last_reboot_at,
+            l.status AS lease_status, l.plan_tier, l.expires_at,
+            n.hostname, n.chip_model, n.ram_gb, n.storage_gb, n.tailscale_ip, n.last_heartbeat_at
+     FROM machub_lease_portals p
+     INNER JOIN machub_leases l ON l.id = p.lease_id
+     INNER JOIN machub_nodes n ON n.id = p.node_id
+     WHERE p.portal_token = ?`
+  ).bind(token).first<any>();
+
+  if (mac) {
+    const locked = ["frozen", "reclaimed", "reclaiming"].includes(String(mac.lease_status || ""));
+    const hostIp = mac.remote_endpoint || mac.tailscale_ip || "";
+    const online = !!(mac.last_heartbeat_at && now - Number(mac.last_heartbeat_at) <= 180);
+    return c.json({
+      ok: true,
+      kind: "mac",
+      now,
+      lease_id: mac.lease_id,
+      portal_token: mac.portal_token,
+      lease_status: mac.lease_status,
+      plan_tier: mac.plan_tier,
+      expires_at: mac.expires_at,
+      hostname: mac.hostname,
+      chip_model: mac.chip_model,
+      ram_gb: mac.ram_gb,
+      storage_gb: mac.storage_gb,
+      online,
+      mac_username: mac.mac_username || null,
+      mac_password: locked ? null : (mac.mac_password || null),
+      remote_endpoint: hostIp || null,
+      ssh_cmd: locked ? null : (mac.ssh_cmd || (mac.mac_username && hostIp ? `ssh ${mac.mac_username}@${hostIp}` : null)),
+      vnc_url: locked ? null : (mac.vnc_url || (hostIp ? `vnc://${hostIp}` : null)),
+      provision_note: mac.provision_note || "",
+      last_reboot_at: Number(mac.last_reboot_at || 0),
+    });
+  }
+
+  const iphone = await c.env.DB.prepare(
+    `SELECT udid, model_name, ios_version, supervised, battery_pct, status, customer_email, portal_token, expires_at, last_seen_at
+     FROM machub_iphones WHERE portal_token = ?`
+  ).bind(token).first<any>();
+
+  if (iphone) {
+    return c.json({
+      ok: true,
+      kind: "iphone",
+      now,
+      portal_token: iphone.portal_token,
+      udid: iphone.udid,
+      model_name: iphone.model_name,
+      ios_version: iphone.ios_version || "",
+      supervised: !!iphone.supervised,
+      battery_pct: iphone.battery_pct,
+      status: iphone.status,
+      expires_at: iphone.expires_at,
+      online: !!(iphone.last_seen_at && now - Number(iphone.last_seen_at) <= 240),
+    });
+  }
+
+  return c.json({ ok: false, error: "PORTAL_NOT_FOUND" }, 404);
+});
+
+machubGuardRoutes.post("/public-portal/:token/reboot", async (c) => {
+  const token = String(c.req.param("token") || "").trim();
+  if (!token) return c.json({ ok: false, error: "PORTAL_NOT_FOUND" }, 404);
+
+  const p = await c.env.DB.prepare(
+    `SELECT p.lease_id, p.cluster_id, p.node_id, p.last_reboot_at, l.status AS lease_status, n.tailscale_ip
+     FROM machub_lease_portals p
+     INNER JOIN machub_leases l ON l.id = p.lease_id
+     INNER JOIN machub_nodes n ON n.id = p.node_id
+     WHERE p.portal_token = ?`
+  ).bind(token).first<any>();
+
+  if (!p) return c.json({ ok: false, error: "PORTAL_NOT_FOUND" }, 404);
+  if (p.lease_status !== "active") {
+    return c.json({ ok: false, error: "LEASE_NOT_ACTIVE", message: "Only active leases can be rebooted." }, 409);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  if (p.last_reboot_at && now - Number(p.last_reboot_at) < 300) {
+    const waitSec = 300 - (now - Number(p.last_reboot_at));
+    return c.json({ ok: false, error: "REBOOT_COOLDOWN", wait_sec: waitSec, message: `Please wait ${waitSec}s before next reboot.` }, 429);
+  }
+
+  const ctrl = await c.env.DB.prepare(
+    `SELECT id FROM machub_nodes WHERE cluster_id = ? AND role = 'control' ORDER BY last_heartbeat_at DESC LIMIT 1`
+  ).bind(p.cluster_id).first<any>();
+  if (!ctrl) return c.json({ ok: false, error: "CONTROL_HOST_OFFLINE" }, 409);
+
+  const sshInfo = await c.env.DB.prepare(`SELECT ssh_user FROM machub_node_ssh WHERE node_id = ?`).bind(p.node_id).first<any>();
+  const cmdId = `cmd_${randHex(8)}`;
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE machub_lease_portals SET last_reboot_at = ?, updated_at = ? WHERE lease_id = ?`).bind(now, now, p.lease_id),
+    c.env.DB.prepare(
+      `INSERT INTO machub_commands (id, cluster_id, control_node_id, target_node_id, action, payload, status, created_at)
+       VALUES (?, ?, ?, ?, 'reboot_worker', ?, 'queued', ?)`
+    ).bind(
+      cmdId,
+      p.cluster_id,
+      ctrl.id,
+      p.node_id,
+      JSON.stringify({ lease_id: p.lease_id, worker_ip: p.tailscale_ip || "", worker_ssh_user: sshInfo?.ssh_user || "" }),
+      now
+    ),
+  ]);
+
+  return c.json({ ok: true, command_id: cmdId, message: "Soft reboot dispatched. Machine will be back in ~40 seconds." });
+});

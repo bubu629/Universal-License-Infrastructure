@@ -8,7 +8,8 @@ import { renderLandingPage } from "./landing";
 import { renderHubPage } from "./hub";
 import { agentRoutes, renderAgentLandingPage } from "./agents";
 import { machubBootstrapRoutes } from "./machub_bootstrap";
-import { machubPortalApiRoutes, renderCustomerPortalPage } from "./machub_portal";
+import { machubPortalApiRoutes } from "./machub_portal";
+import { renderFoolproofPortalPage as renderCustomerPortalPage } from "./machub_portal_ui";
 import { machubRoutes, renderMacHubPage } from "./machub";
 import { machubGuardRoutes } from "./machub_guard";
 import { machubTgRoutes, renderMacHubTgMiniApp } from "./machub_tg_miniapp";
@@ -123,7 +124,7 @@ app.use("*", async (c, next) => {
   await next();
   const host = (c.req.header("host") || "").split(":")[0].toLowerCase();
   const ct = c.res.headers.get("content-type") || "";
-  if (c.req.path === "/machub/tg") return;
+  if (c.req.path === "/machub/tg" || c.req.path.startsWith("/portal/")) return;
   const isHtml = c.req.method === "GET" && c.res.status === 200 && ct.includes("text/html");
   const isPlatformMirror =
     host === "platform.machub.co" &&
@@ -164,6 +165,8 @@ app.route("/v1/machub", machubRoutes);
 app.route("/v1/machub/guard", machubGuardRoutes);
 app.route("/v1/machub/tg", machubTgRoutes);
 app.get("/machub/tg", (c) => c.html(renderMacHubTgMiniApp()));
+app.get("/portal", (c) => c.html(renderCustomerPortalPage()));
+app.get("/portal/:token", (c) => c.html(renderCustomerPortalPage()));
 app.route("/v1/feedback", feedbackRoutes);
 app.route("/v1/ai", geminiRoutes);
 app.get("/console", (c) => {
