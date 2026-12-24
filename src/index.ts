@@ -123,6 +123,7 @@ app.use("*", async (c, next) => {
   await next();
   const host = (c.req.header("host") || "").split(":")[0].toLowerCase();
   const ct = c.res.headers.get("content-type") || "";
+  if (c.req.path === "/machub/tg") return;
   const isHtml = c.req.method === "GET" && c.res.status === 200 && ct.includes("text/html");
   const isPlatformMirror =
     host === "platform.machub.co" &&

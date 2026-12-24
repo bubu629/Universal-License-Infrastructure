@@ -129,7 +129,8 @@ export function renderMacHubConsolePage(lang: Lang = "en", isPlatform: boolean =
         </label>
         <button type="button" id="btn-refresh" class="btn btn-secondary btn-sm hidden">${t.nav.refresh}</button>
         <button type="button" id="btn-logout" class="btn btn-danger btn-sm hidden">${t.nav.signOut}</button>
-        <a href="/" class="btn btn-secondary btn-sm">${t.nav.landing}</a>
+        <a href="/guide" class="btn btn-secondary btn-sm">${lang === "zh" ? "上手指引" : "Guide"}</a>
+           <a href="/" class="btn btn-secondary btn-sm">${t.nav.landing}</a>
         ${renderLangToggleButton(lang)}
       </div>
     </div>
@@ -148,6 +149,9 @@ export function renderMacHubConsolePage(lang: Lang = "en", isPlatform: boolean =
         <button type="button" id="btn-sandbox" class="btn btn-secondary btn-sm">${t.auth.sandboxBtn}</button>
       </div>
       <div id="auth-err" style="color:#f87171;font-size:13px;margin-top:12px;min-height:18px;"></div>
+         <div style="margin-top:10px;padding:10px 12px;border-radius:9px;background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.28);font-size:12.5px;color:#cbd5e1;">
+           ${lang === "zh" ? ('💡 <b>免账号密码登录：</b>粘贴开通邮件里的 <code>uli_live_...</code> 密钥即可进入。<a href="/guide?lang=zh#machub" style="color:#60a5fa;text-decoration:underline;margin-left:6px;">3 分钟装机指引</a>' + (isPlatform ? "" : ' · <a href="https://t.me/UniLicInfbot" target="_blank" rel="noopener" style="color:#34d399;text-decoration:underline;">TG 自助机器人</a>')) : ('💡 <b>Passwordless Login:</b> Paste your <code>uli_live_...</code> API key — no username/password needed. <a href="/guide?lang=en#machub" style="color:#60a5fa;text-decoration:underline;margin-left:4px;">3-Min Setup Guide</a>' + (isPlatform ? "" : ' · <a href="https://t.me/UniLicInfbot" target="_blank" rel="noopener" style="color:#34d399;text-decoration:underline;">TG Bot</a>'))}
+         </div>
 
       <div style="border-top:1px solid var(--border);margin-top:18px;padding-top:16px;" id="trial">
         <div id="founding-title" style="font-size:12.5px;font-weight:700;color:#34d399;margin-bottom:6px;">${t.auth.trialTitle}</div>
@@ -176,6 +180,21 @@ export function renderMacHubConsolePage(lang: Lang = "en", isPlatform: boolean =
         <div class="kpi"><div class="kpi-label">${t.kpi.workers}</div><div class="kpi-val" id="kpi-workers">0</div></div>
         <div class="kpi"><div class="kpi-label">${t.kpi.leases}</div><div class="kpi-val" id="kpi-leases" style="color:#60a5fa;">0</div></div>
       </div>
+
+      <div id="qs-card" class="card" style="margin-bottom:16px;border-color:rgba(59,130,246,0.34);background:linear-gradient(180deg,rgba(14,21,38,0.96),rgba(10,15,29,0.96));">
+           <div class="sec-head" style="margin-bottom:8px;">
+             <h3>${lang === "zh" ? "🚀 新手 3 步快速上线 Mac mini 机群" : "🚀 3-Step Quickstart (Mac mini Fleet)"}</h3>
+             <div style="display:flex;gap:8px;align-items:center;">
+               <a href="/guide#machub" class="btn btn-secondary btn-sm">${lang === "zh" ? "完整指引" : "Full Guide"}</a>
+               <button type="button" id="btn-qs-toggle" class="btn btn-secondary btn-sm">${lang === "zh" ? "收起" : "Hide"}</button>
+             </div>
+           </div>
+           <div id="qs-body" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;font-size:12.5px;color:#cbd5e1;">
+             <div class="row-card" style="margin:0;"><span id="qs-s1">⬜</span> ${lang === "zh" ? "<b>1. 选择或新建机柜</b>（左侧边栏）" : "<b>1. Select or Create Rack</b> (left sidebar)"}</div>
+             <div class="row-card" style="margin:0;"><span id="qs-s2">⬜</span> ${lang === "zh" ? "<b>2. 一键安装控制主机</b>（粘贴到 Mac 终端）" : "<b>2. 1-Click Install Control Host</b> (Terminal)"}</div>
+             <div class="row-card" style="margin:0;"><span id="qs-s3">⬜</span> ${lang === "zh" ? "<b>3. 装工作机并分配租约</b>（生成交付门户）" : "<b>3. Add Workers & Lease</b> (delivery portal)"}</div>
+           </div>
+         </div>
 
       <div id="token-reveal" class="banner banner-ok hidden">
         <div class="sec-head" style="margin-bottom:6px;">
@@ -860,10 +879,104 @@ export function renderMacHubConsolePage(lang: Lang = "en", isPlatform: boolean =
       }
     });
 
-    loadFoundingBadge();
+           (function initQs() {
+         var body = document.getElementById("qs-body");
+         var btn = document.getElementById("btn-qs-toggle");
+         if (localStorage.getItem("qs_machub_hide") === "1" && body) body.classList.add("hidden");
+         if (btn && body) btn.onclick = function () {
+           var hidden = body.classList.toggle("hidden");
+           localStorage.setItem("qs_machub_hide", hidden ? "1" : "0");
+         };
+         var _origLoadAll = loadAll;
+         loadAll = async function (silent) {
+           await _origLoadAll(silent);
+           var s1 = document.getElementById("qs-s1"), s2 = document.getElementById("qs-s2"), s3 = document.getElementById("qs-s3");
+           var hasCls = state.clusters && state.clusters.length > 0;
+           var hasCtrl = state.clusters && state.clusters.some(function (c) { return c.control_host_online; });
+           var hasWrkLease = state.clusters && state.clusters.some(function (c) { return Number(c.worker_count || 0) > 0 && Number(c.active_leases || 0) > 0; });
+           if (s1) s1.textContent = hasCls ? "✅" : "⬜";
+           if (s2) s2.textContent = hasCtrl ? "✅" : "⬜";
+           if (s3) s3.textContent = hasWrkLease ? "✅" : "⬜";
+         };
+       })();
+loadFoundingBadge();
     var saved = getSsoKey() || localStorage.getItem(KEY_STORE);
     if (saved) { document.getElementById("key-input").value = saved; connect(saved); }
   </script>
+<script id="machub-ux-wizard">
+(function(){
+  function enhanceConsole(){
+    // 1. 给旧版 dry-run 弹窗加上醒目防踩坑提示
+    var allPres = document.querySelectorAll("pre, code, div");
+    for (var i = 0; i < allPres.length; i++) {
+      var el = allPres[i];
+      if (el.getAttribute("data-ux-dry") === "1") continue;
+      if (el.children.length === 0 && el.textContent && el.textContent.indexOf('MACHUB_EXEC_MODE="dry-run"') !== -1) {
+        el.setAttribute("data-ux-dry", "1");
+        var tip = document.createElement("div");
+        tip.style.cssText = "margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fcd34d;font-size:13px;line-height:1.5;";
+        tip.textContent = "💡 傻瓜装机提示：这是旧版手动调试命令，请直接点右上角 Dismiss 关掉它；只需使用下方蓝色「⚡ Install Control Host」一键装机即可！";
+        el.parentNode && el.parentNode.appendChild(tip);
+      }
+    }
+
+    // 2. 默认把容易误点的「Bind Control Mac mini」手动表单折叠进高级选项
+    var btns = document.querySelectorAll("button");
+    for (var j = 0; j < btns.length; j++) {
+      var b = btns[j];
+      if (b.getAttribute("data-ux-wrap") === "1") continue;
+      if (b.textContent && b.textContent.indexOf("Bind Control Mac mini") !== -1) {
+        b.setAttribute("data-ux-wrap", "1");
+        var row = b.parentElement;
+        if (row && row.textContent.indexOf("1-Click") === -1) {
+          var box = row.parentElement && row.parentElement.textContent.indexOf("1-Click") === -1 ? row.parentElement : row;
+          if (!box.closest("details")) {
+            var det = document.createElement("details");
+            det.style.cssText = "margin:10px 0;padding:8px 12px;border-radius:10px;border:1px dashed #334155;background:rgba(15,23,42,0.5);";
+            var sum = document.createElement("summary");
+            sum.style.cssText = "cursor:pointer;color:#94a3b8;font-size:12.5px;font-weight:700;";
+            sum.textContent = "⚙️ 高级选项：手动登记管理机（普通用户请忽略，直接用下方「一键装机」）";
+            box.parentNode.insertBefore(det, box);
+            det.appendChild(sum);
+            det.appendChild(box);
+          }
+        }
+      }
+
+      // 3. 在「1-Click Mac mini Installer」卡片顶部插入傻瓜 3 步引导条与手机端快捷入口
+      if (b.textContent && b.textContent.indexOf("Install Control Host") !== -1) {
+        var card = b.closest("div");
+        while (card && card.parentElement && card.textContent.indexOf("1-Click Mac mini Installer") === -1) {
+          card = card.parentElement;
+        }
+        if (card && !card.querySelector("#machub-foolproof-banner")) {
+          var banner = document.createElement("div");
+          banner.id = "machub-foolproof-banner";
+          banner.style.cssText = "margin:0 0 12px;padding:12px 14px;border-radius:12px;background:linear-gradient(135deg,rgba(37,99,235,0.18),rgba(16,185,129,0.12));border:1px solid rgba(59,130,246,0.45);font-size:13px;line-height:1.65;color:#e2e8f0;";
+          banner.innerHTML =
+            '<div style="font-weight:800;font-size:14px;margin-bottom:4px;">🚀 新手 3 步傻瓜上线指南（只用下面这两个按钮即可）</div>' +
+            '<div><b>第 1 步</b>：点蓝色 <b>「⚡ Install Control Host」</b> → 复制命令 → 粘贴到管理机 Mac mini 终端回车（约 15 秒自动变绿）。</div>' +
+            '<div><b>第 2 步</b>：点绿色 <b>「⚡ Install Worker Mac」</b> → 复制命令 → 粘贴到待出租 Mac mini 终端回车。</div>' +
+            '<div><b>第 3 步</b>：打开手机 Telegram <b>@UniLicInfbot</b> 点左下角「🖥 MacHub 控制台」，一键发租（最低 3 个月）并转发交付卡给客户。</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:9px;">' +
+            '<a href="https://t.me/UniLicInfbot" target="_blank" rel="noopener" style="padding:6px 11px;border-radius:8px;background:#2563eb;color:#fff;font-weight:700;font-size:12px;text-decoration:none;">📱 打开 Telegram 手机操作端</a>' +
+            '<a href="/v1/machub/guard/antilock.mobileconfig" target="_blank" style="padding:6px 11px;border-radius:8px;background:rgba(16,185,129,0.18);border:1px solid rgba(16,185,129,0.5);color:#6ee7b7;font-weight:700;font-size:12px;text-decoration:none;">🛡 下载防锁机 .mobileconfig</a>' +
+            '</div>';
+          card.insertBefore(banner, card.firstChild);
+        }
+      }
+    }
+  }
+
+  enhanceConsole();
+  var timer = null;
+  new MutationObserver(function(){
+    clearTimeout(timer);
+    timer = setTimeout(enhanceConsole, 120);
+  }).observe(document.documentElement, { childList: true, subtree: true });
+})();
+
+</script>
 </body>
 </html>`;
 }

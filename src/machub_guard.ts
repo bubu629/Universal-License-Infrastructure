@@ -81,7 +81,7 @@ export async function getFleetGuardOverview(db: D1Database, tenantId: string) {
     db.prepare(`SELECT id, cluster_id, role, hostname, serial_number, chip_model, ram_gb, storage_gb, tailscale_ip, status, load_1m, last_heartbeat_at FROM machub_nodes WHERE tenant_id = ? ORDER BY role ASC, created_at DESC`).bind(tenantId).all<any>(),
     db.prepare(`SELECT * FROM machub_node_security WHERE tenant_id = ?`).bind(tenantId).all<any>(),
     db.prepare(
-      `SELECT l.*, p.portal_token, p.mac_username, p.ssh_cmd, p.vnc_url, p.provision_note
+      `SELECT l.*, p.portal_token, p.mac_username, p.mac_password, p.ssh_cmd, p.vnc_url, p.provision_note
        FROM machub_leases l
        LEFT JOIN machub_lease_portals p ON p.lease_id = l.id
        INNER JOIN machub_clusters c ON c.id = l.cluster_id
