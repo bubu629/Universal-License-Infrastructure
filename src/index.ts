@@ -37,6 +37,46 @@ type Variables = {
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+// machub-security-headers: global HTTP security & privacy headers
+app.use("*", async (c, next) => {
+  await next();
+  const path = c.req.path;
+  const headers = new Headers(c.res.headers);
+  headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+
+  const isSensitive =
+    path.startsWith("/portal") ||
+    path.startsWith("/my/") ||
+    path === "/console" ||
+    path === "/machub/tg" ||
+    path.startsWith("/v1/machub/guard/public-portal") ||
+    path.startsWith("/v1/machub/portal") ||
+    path.startsWith("/v1/machub/tg");
+
+  if (isSensitive) {
+    headers.set("Cache-Control", "no-store, private, max-age=0");
+    headers.set("Pragma", "no-cache");
+    headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  }
+
+  if (path === "/machub/tg") {
+    headers.delete("X-Frame-Options");
+    headers.set("Content-Security-Policy", "frame-ancestors https://web.telegram.org https://*.telegram.org");
+  } else {
+    headers.set("X-Frame-Options", "DENY");
+  }
+
+  c.res = new Response(c.res.body, {
+    status: c.res.status,
+    statusText: c.res.statusText,
+    headers,
+  });
+});
+
 function whiteLabelPlatformHtml(html: string): string {
   const hideCrossLinks = '<style>a[href*="keys.aiptv.io"],a[href*="agents.aiptv.io"],a[href*="reseller.aiptv.io"],a[href*="byok.aiptv.io"],a[href*="github.com"]{display:none!important;}</style>';
   let out = html
